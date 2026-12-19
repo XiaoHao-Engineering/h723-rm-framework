@@ -154,20 +154,9 @@ ChassisOmniStop();                          /* 立即停 */
 
 ---
 
-## 6. 遥控（可选）
+## 6. 遥控
 
-默认 `OMNI_RC_ENABLE 0`。接好 DR16 后改成 1，通道映射：
-
-| 宏 | 默认 | 含义 |
-|---|---|---|
-| `OMNI_RC_VX_CH` | 3 | 左摇杆竖直 → 前进/后退 |
-| `OMNI_RC_VY_CH` | 2 | 左摇杆水平 → 左右平移 |
-| `OMNI_RC_W_CH` | 0 | 右摇杆水平 → 原地旋转 |
-| `OMNI_RC_DEAD` | 10 | 摇杆死区 |
-
-`rc_ctrl` 由 `RemoteControlInit()` 创建，需要先在应用里初始化遥控器。
-
----
+整车由 `RobotCMDTask()` 统一处理[右摇杆、鼠标与急停](../cmd/robot_cmd.md)，`ChassisTask()` 订阅指令后调用全向轮解算。轮速参考会从 rpm 换成度/秒，混合运动按 `OMNI_MAX_WHEEL_SPEED` 等比例限幅，默认单轮约 0.33 m/s。
 
 ## 7. 与旧工程的差异
 

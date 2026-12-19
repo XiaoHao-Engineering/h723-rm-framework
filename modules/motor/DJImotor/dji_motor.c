@@ -359,7 +359,9 @@ void DJIMotorControl()
          * 原因: 丢反馈后 speed 环误差恒为设定值, PID 会饱和成满电流;
          *       而 C620 收不到指令时会【保持最后一次电流】, 电机会一直转, 关遥控也没用。
          * 这里强制清零积分并把 current_cmd 置 0, 下一段会把 0 显式发到总线上。 */
-        if ((motor->daemon != NULL) && (DaemonIsOnline(motor->daemon) == 0))
+        /* 停止时也要清积分，禁止空转期间 PID 积累到恢复使能。 */
+        if (motor->stop_flag == MOTOR_STOP ||
+            (motor->daemon != NULL && !DaemonIsOnline(motor->daemon)))
         {
             motor_controller->angle_PID.Iout = 0.0f;
             motor_controller->speed_PID.Iout = 0.0f;

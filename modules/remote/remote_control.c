@@ -19,7 +19,7 @@
 
 // 遥控器数据
 static RC_ctrl_t rc_ctrl[2];     //[0]:当前数据TEMP,[1]:上一次的数据LAST.用于按键持续按下和切换的判断
-static uint8_t rc_init_flag = 0; // 遥控器初始化标志位
+static volatile uint8_t rc_valid; // 收到第一帧合法数据前保持离线
 
 // 遥控器拥有的串口实例,因为遥控器是单例,所以这里只有一个,就不封装了
 static USARTInstance *rc_usart_instance;
@@ -34,26 +34,22 @@ volatile uint8_t  rc_dbg_head[8];     /* 最近一次前 8 字节 */
  * @brief 矫正遥控器摇杆的值,超过660或者小于-660的值都认为是无效值,置0
  *
  */
-static void RectifyRCjoystick()
+static int16_t RectifyChannel(int16_t value)
 {
-    for (uint8_t i = 0; i < 5; ++i)
-        if (abs(*(&rc_ctrl[TEMP].rc.rocker_l_ + i)) > 660)
-            *(&rc_ctrl[TEMP].rc.rocker_l_ + i) = 0;
+    return abs(value) > 660 ? 0 : value;
 }
 
-/**
- * @brief 遥控器数据解析
- *
- * @param sbus_buf 接收buffer
- */
-/**
- * @brief 判断一段 18 字节数据是否像一帧合法 DBUS
- *
- * DBUS 没有帧头字节, 只能靠内容校验:
- *   - 两个开关只能是 1/2/3(两位编码, 不会是 0)
- *   - 四个摇杆通道应在有效范围内
- * 串口空闲中断给的块可能比 18 字节多(或多一个字节), 用这个函数滑窗对齐。
- */
+static void RectifyRCjoystick(void)
+{
+    RC_ctrl_t *r = &rc_ctrl[TEMP];
+    r->rc.rocker_l_ = RectifyChannel(r->rc.rocker_l_);
+    r->rc.rocker_l1 = RectifyChannel(r->rc.rocker_l1);
+    r->rc.rocker_r_ = RectifyChannel(r->rc.rocker_r_);
+    r->rc.rocker_r1 = RectifyChannel(r->rc.rocker_r1);
+    r->rc.dial = RectifyChannel(r->rc.dial);
+}
+
+/* DBUS 无帧头或校验和，检查开关、通道范围和鼠标按键。 */
 static uint8_t dbus_frame_valid(const uint8_t *b)
 {
     int16_t ch[4];
@@ -71,10 +67,10 @@ static uint8_t dbus_frame_valid(const uint8_t *b)
         return 0;
 
     for (uint8_t i = 0; i < 4; i++)
-        if (ch[i] < 100 || ch[i] > 1900)
+        if (ch[i] < RC_CH_VALUE_MIN || ch[i] > RC_CH_VALUE_MAX)
             return 0;
 
-    return 1;
+    return b[12] <= 1u && b[13] <= 1u;
 }
 
 static void sbus_to_rc(const uint8_t *sbus_buf)
@@ -97,7 +93,7 @@ static void sbus_to_rc(const uint8_t *sbus_buf)
     rc_ctrl[TEMP].mouse.press_r = sbus_buf[13];                 //!< Mouse Right Is Press ?
 
     //  位域的按键值解算,直接memcpy即可,注意小端低字节在前,即lsb在第一位,msb在最后
-    *(uint16_t *)&rc_ctrl[TEMP].key[KEY_PRESS] = (uint16_t)(sbus_buf[14] | (sbus_buf[15] << 8));
+    rc_ctrl[TEMP].key[KEY_PRESS].keys = (uint16_t)(sbus_buf[14] | (sbus_buf[15] << 8));
     if (rc_ctrl[TEMP].key[KEY_PRESS].ctrl) // ctrl键按下
         rc_ctrl[TEMP].key[KEY_PRESS_WITH_CTRL] = rc_ctrl[TEMP].key[KEY_PRESS];
     else
@@ -190,24 +186,19 @@ static void RemoteControlRxCallback()
     for (uint8_t k = 0; k < 8; k++)
         rc_dbg_head[k] = buf[k];
 
-    if (len >= RC_SBUS_FRAME && buf[0] == 0x0Fu)
+    /* UART5 使用 NORMAL DMA，IDLE 划分帧边界。不要从错位数据猜测鼠标按键。 */
+    if (len == 18u && dbus_frame_valid(buf))
+        sbus_to_rc(buf);
+    else if (len == RC_SBUS_FRAME && buf[0] == 0x0Fu && !(buf[23] & 0x0Cu))
+        sbus_to_rc_sbus(buf); // SBUS 丢帧或 failsafe 时禁止继续驱动
+    else
     {
-        sbus_to_rc_sbus(buf);
-        DaemonReload(rc_daemon_instance);
+        rc_valid = 0;
         return;
     }
 
-    /* DBUS: 逐个偏移尝试, 找到内容合法的 18 字节窗口(解决帧边界偏移) */
-    for (uint16_t off = 0; (uint16_t)(off + 18u) <= len; off++)
-    {
-        if (dbus_frame_valid(&buf[off]))
-        {
-            sbus_to_rc(&buf[off]);
-            DaemonReload(rc_daemon_instance);
-            return;
-        }
-    }
-    /* 没找到合法帧: 不喂狗, 让守护进程判离线 */
+    DaemonReload(rc_daemon_instance);
+    rc_valid = 1;
 }
 
 /**
@@ -221,7 +212,14 @@ static void RCLostCallback(void *id)
     static float last_log = 0.0f;
     float now = DWT_GetTimeline_ms();
 
-    memset(rc_ctrl, 0, sizeof(rc_ctrl)); // 清空遥控器数据
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    if (!DaemonIsOnline(rc_daemon_instance))
+    {
+        rc_valid = 0;
+        memset(rc_ctrl, 0, sizeof(rc_ctrl));
+    }
+    __set_PRIMASK(mask);
     USARTServiceInit(rc_usart_instance); // 尝试重新启动接收
 
     if ((now - last_log) > 2000.0f)
@@ -254,13 +252,13 @@ RC_ctrl_t *RemoteControlInit(UART_HandleTypeDef *rc_usart_handle)
     };
     rc_daemon_instance = DaemonRegister(&daemon_conf);
 
-    rc_init_flag = 1;
+    rc_valid = 0;
     return rc_ctrl;
 }
 
 uint8_t RemoteControlIsOnline()
 {
-    if (rc_init_flag)
+    if (rc_valid)
         return DaemonIsOnline(rc_daemon_instance);
     return 0;
 }

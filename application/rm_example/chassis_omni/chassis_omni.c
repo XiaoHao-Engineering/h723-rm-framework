@@ -1,7 +1,7 @@
 #include "chassis_omni.h"
 #include "bsp_log.h"
 #include "daemon.h"
-#include "remote_control.h"
+#include "general_def.h"
 
 static DJIMotorInstance *omni_motor[OMNI_WHEEL_CNT];
 static const uint8_t omni_id[OMNI_WHEEL_CNT] = {OMNI_ID_FRONT, OMNI_ID_REAR, OMNI_ID_LEFT, OMNI_ID_RIGHT};
@@ -85,6 +85,7 @@ void ChassisOmniInit(void)
         omni_ref_rpm[i] = 0.0f;
     }
 
+    ChassisOmniStop();
     LOGINFO("[omni] 4-wheel chassis init done (CAN1, id %d-%d)", OMNI_ID_FRONT, OMNI_ID_RIGHT);
 }
 
@@ -111,7 +112,7 @@ void ChassisOmniSetVelocity(float vx, float vy, float omega)
     }
 
     /* 超出上限按比例缩放, 保持运动方向 */
-    const float scale = (vmax > OMNI_MAX_VX) ? (OMNI_MAX_VX / vmax) : 1.0f;
+    const float scale = (vmax > OMNI_MAX_WHEEL_SPEED) ? (OMNI_MAX_WHEEL_SPEED / vmax) : 1.0f;
 
     for (uint8_t i = 0; i < OMNI_WHEEL_CNT; ++i)
         omni_ref_rpm[i] = OmniLinearToRpm(wheel[i] * scale);
@@ -124,7 +125,7 @@ void ChassisOmniGetVelocity(float *vx, float *vy, float *omega)
     for (uint8_t i = 0; i < OMNI_WHEEL_CNT; ++i)
     {
         /* speed_aps: 转子 deg/s -> 轮线速度 m/s */
-        const float rpm = omni_motor[i]->measure.speed_aps / 6.0f;
+        const float rpm = omni_motor[i]->measure.speed_aps / RPM_2_ANGLE_PER_SEC;
         wheel[i] = rpm / OMNI_RATIO / 60.0f * (2.0f * 3.14159265f * OMNI_WHEEL_R);
     }
 
@@ -133,30 +134,6 @@ void ChassisOmniGetVelocity(float *vx, float *vy, float *omega)
 
 void ChassisOmniTask(void)
 {
-#if OMNI_RC_ENABLE
-    extern RC_ctrl_t *rc_ctrl;
-
-    if (rc_ctrl != NULL)
-    {
-        const int16_t dead = OMNI_RC_DEAD;
-        float vx = 0.0f, vy = 0.0f, w = 0.0f;
-
-        int16_t ch = (int16_t)rc_ctrl->rc.ch[OMNI_RC_VX_CH] - 1024;
-        if (ch > dead || ch < -dead)
-            vx = (float)ch / 660.0f * OMNI_MAX_VX;
-
-        ch = (int16_t)rc_ctrl->rc.ch[OMNI_RC_VY_CH] - 1024;
-        if (ch > dead || ch < -dead)
-            vy = -(float)ch / 660.0f * OMNI_MAX_VY;
-
-        ch = (int16_t)rc_ctrl->rc.ch[OMNI_RC_W_CH] - 1024;
-        if (ch > dead || ch < -dead)
-            w = (float)ch / 660.0f * OMNI_MAX_W;
-
-        ChassisOmniSetVelocity(vx, vy, w);
-    }
-#endif
-
     /* 功率限幅: 按 24V 估算, 超限时整体降额 */
     if (OMNI_POWER_MAX > 0.0f)
     {
@@ -176,7 +153,10 @@ void ChassisOmniTask(void)
     }
 
     for (uint8_t i = 0; i < OMNI_WHEEL_CNT; ++i)
-        DJIMotorSetRef(omni_motor[i], omni_ref_rpm[i] * (float)omni_rev[i]);
+    {
+        DJIMotorSetRef(omni_motor[i], omni_ref_rpm[i] * RPM_2_ANGLE_PER_SEC * (float)omni_rev[i]);
+        DJIMotorEnable(omni_motor[i]); // 失控锁存期间驱动会拒绝使能
+    }
 }
 
 void ChassisOmniStop(void)
@@ -185,6 +165,9 @@ void ChassisOmniStop(void)
     {
         omni_ref_rpm[i] = 0.0f;
         DJIMotorSetRef(omni_motor[i], 0.0f);
+        /* DJIMotorStop 会复位失控锁存，自动停机不能代替人工复位。 */
+        if (!omni_motor[i]->runaway_latch)
+            DJIMotorStop(omni_motor[i]);
     }
 }
 

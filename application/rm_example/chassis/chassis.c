@@ -51,13 +51,16 @@ void ChassisInit()
 /* 机器人底盘控制核心任务 */
 void ChassisTask()
 {
-    SubGetMessage(chassis_sub, &chassis_cmd_recv);
+    /* CMD 与底盘在同一次 RobotTask 中依次执行，缺消息时不能沿用旧速度。 */
+    if (!SubGetMessage(chassis_sub, &chassis_cmd_recv))
+        chassis_cmd_recv.chassis_mode = CHASSIS_ZERO_FORCE;
 
     /* ---------------- 1. 按模式决定自转速度 ---------------- */
     float wz_cmd = chassis_cmd_recv.wz;
 
     switch (chassis_cmd_recv.chassis_mode)
     {
+    default:
     case CHASSIS_ZERO_FORCE: // 急停: 四轮零输出
         ChassisOmniStop();
         PubPushMessage(chassis_pub, (void *)&chassis_feedback_data);
@@ -88,9 +91,6 @@ void ChassisTask()
         break;
     }
 
-    default:
-        wz_cmd = 0.0f;
-        break;
     }
 
     /* ---------------- 2. 云台系速度 -> 底盘系 ---------------- */

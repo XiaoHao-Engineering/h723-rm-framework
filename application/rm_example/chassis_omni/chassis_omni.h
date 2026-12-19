@@ -34,6 +34,8 @@
 #define OMNI_MAX_VX (2.0f)
 #define OMNI_MAX_VY (2.0f)
 #define OMNI_MAX_W  (5.0f)
+/* 单轮线速度上限，平移叠加旋转时也保持原来的最大转子参考值。 */
+#define OMNI_MAX_WHEEL_SPEED (2.0f / 6.0f)
 
 /* 轮速环 */
 #define OMNI_SPEED_KP       (15.0f)
@@ -45,13 +47,6 @@
 /* 总功率限幅(W), 0=关闭 */
 #define OMNI_POWER_MAX (200.0f)
 #define OMNI_VOLTAGE   (24.0f)
-
-/* 遥控映射: 0=右横 1=右竖 2=左横 3=左竖 */
-#define OMNI_RC_ENABLE (0)
-#define OMNI_RC_VX_CH  (3)
-#define OMNI_RC_VY_CH  (2)
-#define OMNI_RC_W_CH   (0)
-#define OMNI_RC_DEAD   (10)
 
 void ChassisOmniInit(void);
 void ChassisOmniSetVelocity(float vx, float vy, float omega);

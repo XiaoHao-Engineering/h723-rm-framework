@@ -30,7 +30,6 @@
 
 /* 这一版台架调试没有裁判系统, 关掉 UI 任务(否则 UITask 会访问未初始化的裁判系统指针) */
 #define RM_USE_REFEREE (0)
-#define RM_USE_OMNI_CHASSIS (0)  /* 1: 用四轮全向轮底盘(chassis_omni) 代替 RM 麦轮底盘(robot.c 里二选一) */
 #define RM_LOADER_ANGLE_ENABLE (1)
 #define RM_LOADER_POS_MODE (1) /* 1: 单发用位置模式(目标=当前角+30°, 松手保持), 0: 用原来的速度环角度法 */
 #define LOADER_POS_KP (3.0f)     /* 软件位置环 P: rpm / 度 */
@@ -304,15 +303,17 @@
 /* ==========================================================================
  * 七、遥控映射(DR16 / DT7)
  *
- *   S1(左开关): 上 = 正常工作(云台+发射)   中 = 只调云台(发射禁用)   下 = 急停
- *   S2(右开关): 上 = 小陀螺               中 = 不跟随(可平移)        下 = 跟随云台
- *   右摇杆    : 上下 = 前进/后退, 左右 = 左右平移
- *   左摇杆    : 左右 = Yaw 转速, 上下 = Pitch 转速
- *   左拨轮    : 全部抬起 = 摩擦轮开; 推到底 = 连发
+ *   右拨杆下 = 急停，中 = 平移，上 = 小陀螺（同时影响拨盘）
+ *   右摇杆控制平移。DBUS 鼠标左键前进、右键后退、同时按停。
+ *   左摇杆、左拨杆仍按原有云台和发射机构映射工作。
  * ========================================================================== */
-#define RC_VX_MAX (2.0f)   /* m/s */
-#define RC_VY_MAX (2.0f)   /* m/s */
-#define RC_WZ_MAX (6.0f)   /* rad/s 小陀螺角速度 */
+/* 轮速参考从 rpm 修正为 deg/s 后，保持原单轴满杆对应的实际轮速。
+ * 原旋转命令 6 rad/s 先被 OMNI_MAX_W 限到 5，再因单位错配缩小 6 倍。 */
+#define RC_VX_MAX (2.0f / 6.0f)   /* m/s */
+#define RC_VY_MAX (2.0f / 6.0f)   /* m/s */
+#define RC_WZ_MAX (5.0f / 6.0f)   /* rad/s */
+#define RC_MOUSE_SPEED (0.20f)    /* m/s */
+#define RC_MOUSE_MAX_HOLD_MS (3000u) /* 连续按住超时后须松键 */
 #define RC_DIAL_FRICTION_ON (-150) /* 拨轮低于这个开摩擦轮 */
 #define RC_DIAL_FIRE (-550)        /* 拨轮低于这个连发 */
 

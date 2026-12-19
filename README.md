@@ -101,21 +101,16 @@
 | CMake | ≥ 3.22 + Ninja |
 | OpenOCD | ≥ 0.12（DAPLink / ST-Link） |
 
-### 2. 编译
+### 2. 编译和底盘控制
+
+Debug、Release 预设启用 RoboMaster 整车应用。若此前改过缓存，可显式选择整车固件。
 
 ```bash
-cmake --preset Debug          # 首次配置
-cmake --build --preset Debug  # 输出 build/Debug/RM.elf
-```
-
-启用 RoboMaster 应用层（cmd/gimbal/shoot/chassis）：
-
-```bash
-cmake --preset Debug -DUSE_RM_EXAMPLE=ON
+cmake --preset Debug -DUSE_RM_EXAMPLE=ON -DUSE_MINIMAL_TEST=OFF
 cmake --build --preset Debug
 ```
 
-> 两种配置都是 **0 warning / 0 error**。
+DT7 接电脑并开启键鼠转发后，**按住鼠标左键前进、右键后退，松开或同时按下停车**。右拨杆下为急停。DBUS 没有 USB 连接标志，固件按鼠标按键接管，空闲时可用右摇杆。首次上电和急停恢复需先松键、右摇杆回中、右拨杆置中。详见[接线、操作和架空测试](application/rm_example/cmd/robot_cmd.md)。
 
 ### 3. 烧录
 

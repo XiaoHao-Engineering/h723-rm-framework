@@ -15,6 +15,8 @@
  ******************************************************************************
  */
 #include "QuaternionEKF.h"
+#include <stdint.h>
+#include <string.h>
 
 QEKF_INS_t QEKF_INS;
 
@@ -480,10 +482,12 @@ static void IMU_QuaternionEKF_Observe(KalmanFilter_t *kf)
 static float invSqrt(float x)
 {
     float halfx = 0.5f * x;
-    float y = x;
-    long i = *(long *)&y;
-    i = 0x5f375a86 - (i >> 1);
-    y = *(float *)&i;
+    float y;
+    uint32_t bits;
+    _Static_assert(sizeof(bits) == sizeof(x), "invSqrt requires 32-bit float");
+    memcpy(&bits, &x, sizeof(bits));
+    bits = 0x5f375a86u - (bits >> 1);
+    memcpy(&y, &bits, sizeof(y));
     y = y * (1.5f - (halfx * y * y));
     return y;
 }

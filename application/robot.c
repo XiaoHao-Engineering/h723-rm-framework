@@ -26,7 +26,6 @@
 /* RoboMaster 步兵示例 app(参考代码, 需要裁判系统/底盘/云台等硬件) */
 #include "rm_config.h"
 #include "chassis.h"
-#include "chassis_omni.h"
 #include "gimbal.h"
 #include "shoot.h"
 #include "robot_cmd.h"
@@ -57,12 +56,7 @@ void RobotInit(void)
     GimbalInit();   /* 云台 */
     ShootInit();    /* 发射机构(含拨弹盘单发) */
 
-    /* 底盘: RM 麦轮示例 或 四轮全向轮(见 rm_config.h 的 RM_USE_OMNI_CHASSIS) */
-#if RM_USE_OMNI_CHASSIS
-    ChassisOmniInit();
-#else
-    ChassisInit();
-#endif
+    ChassisInit(); /* 订阅底盘命令，内部初始化四轮全向底盘 */
 #else
     BoardDemoInit();
 #endif
@@ -128,11 +122,7 @@ void RobotTask(void)
     GimbalTask();
     ShootTask();
 
-#if RM_USE_OMNI_CHASSIS
-    ChassisOmniTask();
-#else
     ChassisTask();
-#endif
 
     RMBootMusic();    /* 开机音乐(只播一次) */
     RMLedHeartbeat(); /* 1Hz 绿色心跳 */

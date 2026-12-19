@@ -2,12 +2,8 @@
  * @file robot_cmd.c
  * @brief 整车指令层: DR16 遥控器 -> 底盘/云台/发射 三条指令
  *
- * 遥控映射(详见 rm_config.h 第七节):
- *   S1(左开关): 上 = 正常工作(云台+发射)   中 = 只调云台(发射禁用)   下 = 急停
- *   S2(右开关): 上 = 小陀螺               中 = 不跟随(可平移)        下 = 跟随云台
- *   右摇杆    : 上下 = 前进/后退, 左右 = 左右平移
- *   左摇杆    : 左右 = Yaw 转速, 上下 = Pitch 转速(增量控制)
- *   左拨轮    : 抬起来 = 摩擦轮开; 推到底 = 连发
+ * 底盘输入优先级见 rm_config.h 和 robot_cmd.md。
+ * 右拨杆下或接收机离线时急停，鼠标不能解除急停。
  *
  * 云台是"增量控制": 摇杆给的是角速度, 累加到目标角上, 松手后目标角保持不变。
  * 这样摇杆的手感和 DJI 云台一致, 也不需要绝对角度基准。
@@ -48,7 +44,8 @@ static Gimbal_Upload_Data_s gimbal_fetch_data;
 static Shoot_Ctrl_Cmd_s shoot_cmd_send;
 static Shoot_Upload_Data_s shoot_fetch_data;
 
-static RC_ctrl_t *rc_data; // 遥控器数据,初始化时返回
+static RC_ctrl_t *rc_data;
+static RC_ctrl_t input; // 本周期使用同一帧的按键、摇杆和急停开关
 
 static Robot_Status_e robot_state;
 static float last_tick = 0.0f;
@@ -124,14 +121,74 @@ static void CalcOffsetAngle()
     chassis_cmd_send.offset_angle = Wrap180(gimbal_fetch_data.yaw_relative_deg);
 }
 
-/**
- * @brief 遥控器控制: 输入 -> 三条指令
- */
+/* DBUS 不报告电脑 USB 状态。鼠标按下即接管，释放后先停车，
+ * 右摇杆回中且右拨杆在中档后才交回，避免突然平移或自转。 */
+typedef enum
+{
+    DRIVE_WAIT_NEUTRAL,
+    DRIVE_STICK,
+    DRIVE_MOUSE,
+    DRIVE_MOUSE_TIMEOUT
+} DriveState;
+static DriveState drive_state = DRIVE_WAIT_NEUTRAL;
+static uint32_t mouse_start_ms;
+
+static void SetChassisInput(void)
+{
+    const float x = StickNorm(input.rc.rocker_r1, RC_DEADBAND);
+    const float y = StickNorm(input.rc.rocker_r_, RC_DEADBAND);
+    const uint8_t pressed = input.mouse.press_l || input.mouse.press_r;
+    const uint8_t neutral = !pressed && x == 0 && y == 0 && switch_is_mid(input.rc.switch_right);
+
+    chassis_cmd_send.vx = chassis_cmd_send.vy = chassis_cmd_send.wz = 0;
+    chassis_cmd_send.chassis_mode = CHASSIS_NO_FOLLOW;
+
+    if (drive_state == DRIVE_WAIT_NEUTRAL)
+    {
+        if (neutral)
+            drive_state = DRIVE_STICK;
+        else
+            chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
+        return;
+    }
+
+    if (drive_state == DRIVE_STICK && pressed)
+    {
+        drive_state = DRIVE_MOUSE;
+        mouse_start_ms = HAL_GetTick();
+    }
+    if (drive_state == DRIVE_MOUSE || drive_state == DRIVE_MOUSE_TIMEOUT)
+    {
+        chassis_cmd_send.offset_angle = 0; // 鼠标前后始终沿车身，禁止横移和自转
+        if (!pressed)
+        {
+            if (neutral)
+                drive_state = DRIVE_STICK;
+            else
+                drive_state = DRIVE_MOUSE; // 允许手柄未回中时再次按鼠标
+            mouse_start_ms = HAL_GetTick();
+            return;
+        }
+        /* 拔 USB 时若发射机重复最后一次按键，限制一次连续行驶时间。 */
+        if (HAL_GetTick() - mouse_start_ms >= RC_MOUSE_MAX_HOLD_MS)
+            drive_state = DRIVE_MOUSE_TIMEOUT;
+        if (drive_state == DRIVE_MOUSE)
+            chassis_cmd_send.vx = RC_VX_SIGN * RC_MOUSE_SPEED *
+                                  (input.mouse.press_l - input.mouse.press_r);
+        return;
+    }
+
+    chassis_cmd_send.vx = RC_VX_SIGN * x * RC_VX_MAX;
+    chassis_cmd_send.vy = RC_VY_SIGN * y * RC_VY_MAX;
+    if (switch_is_up(input.rc.switch_right))
+        chassis_cmd_send.chassis_mode = CHASSIS_ROTATE;
+}
+
 static void RemoteControlSet(float dt)
 {
     /* ---------------- 云台(增量控制) ---------------- */
-    const float yaw_rate = StickNorm(rc_data[TEMP].rc.rocker_l_, RC_DEADBAND);
-    const float pitch_rate = StickNorm(rc_data[TEMP].rc.rocker_l1, RC_DEADBAND);
+    const float yaw_rate = StickNorm(input.rc.rocker_l_, RC_DEADBAND);
+    const float pitch_rate = StickNorm(input.rc.rocker_l1, RC_DEADBAND);
 
     gimbal_cmd_send.yaw += RC_YAW_SIGN * yaw_rate * YAW_STICK_RATE_DEG_S * dt;
     gimbal_cmd_send.pitch += RC_PITCH_SIGN * pitch_rate * PITCH_STICK_RATE_DEG_S * dt;
@@ -144,67 +201,35 @@ static void RemoteControlSet(float dt)
 
     gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
 
-    /* ---------------- 底盘 ---------------- */
-    chassis_cmd_send.vx = RC_VX_SIGN * StickNorm(rc_data[TEMP].rc.rocker_r1, RC_DEADBAND) * RC_VX_MAX;
-    chassis_cmd_send.vy = RC_VY_SIGN * StickNorm(rc_data[TEMP].rc.rocker_r_, RC_DEADBAND) * RC_VY_MAX;
+    SetChassisInput();
 
-    /* S2: 上=小陀螺 中=不跟随 下=跟随云台 */
-    if (switch_is_up(rc_data[TEMP].rc.switch_right))
-        chassis_cmd_send.chassis_mode = CHASSIS_ROTATE;
-    else if (switch_is_mid(rc_data[TEMP].rc.switch_right))
-        chassis_cmd_send.chassis_mode = CHASSIS_NO_FOLLOW;
-    else
-        chassis_cmd_send.chassis_mode = CHASSIS_FOLLOW_GIMBAL_YAW;
-
-    /* ---------------- 发射 ---------------- */
-    /* ---------------- 发射 ----------------
-     * 对齐达妙 EggPlate 例程的通道用法:
-     *   S2(右) 下 = 停机; 中 = 速度模式(连发); 上 = 角度单发
-     *   S1(左) 上 = 顺时针; 中 = 手动(左摇杆: 左推=顺时针, 右推=逆时针); 下 = 急停
-     * 拨轮不再参与模式选择(例程也是这样), 磨擦轮由 RM_FRICTION_WHEEL_ENABLE 决定
-     */
+    /* 发射机构沿用原有拨杆与左摇杆映射。 */
     {
-        const uint8_t sw1 = rc_data[TEMP].rc.switch_left;
-        const uint8_t sw2 = rc_data[TEMP].rc.switch_right;
-        const int16_t stick_x = rc_data[TEMP].rc.rocker_l_; /* DBUS 左摇杆水平, 左为负 */
+        const uint8_t sw2 = input.rc.switch_right;
+        const int16_t stick_x = input.rc.rocker_l_; /* DBUS 左摇杆水平, 左为负 */
 
-        if (switch_is_down(sw2)) /* S2 下: 停机 */
-        {
-            shoot_cmd_send.load_mode = LOAD_STOP;
-            shoot_cmd_send.friction_mode = FRICTION_OFF;
-            shoot_cmd_send.burst_dir = 1.0f;
-        }
-        else
-        {
-            /* S2 中 = 连发(速度模式); S2 上 = 单发(角度模式, 见 shoot.c angle_mode) */
-            shoot_cmd_send.load_mode = switch_is_mid(sw2) ? LOAD_BURSTFIRE : LOAD_1_BULLET;
+        /* S2 中 = 连发(速度模式); S2 上 = 单发(角度模式, 见 shoot.c angle_mode) */
+        shoot_cmd_send.load_mode = switch_is_mid(sw2) ? LOAD_BURSTFIRE : LOAD_1_BULLET;
 
 #if RM_FRICTION_WHEEL_ENABLE
-            /* 摩擦轮: 左上拨杆(S1)拨到下 -> 开(速度环控速); 其它位置 -> 关 */
-            shoot_cmd_send.friction_mode = switch_is_down(sw1) ? FRICTION_ON : FRICTION_OFF;
+        /* 摩擦轮: 左上拨杆(S1)拨到下 -> 开(速度环控速); 其它位置 -> 关 */
+        shoot_cmd_send.friction_mode = switch_is_down(input.rc.switch_left) ? FRICTION_ON : FRICTION_OFF;
 #else
-            shoot_cmd_send.friction_mode = FRICTION_OFF; /* 摩擦轮还没接 */
+        shoot_cmd_send.friction_mode = FRICTION_OFF; /* 摩擦轮还没接 */
 #endif
 
-            /* 方向: S1 上=顺时针(+1); S1 中=左摇杆(左推=+1, 右推=-1, 中间=0 不转); S1 下=急停 */
-            /* 连发开关与方向: 只看【左摇杆】, 与 S1 无关。
-             * 摇杆居中 = 0(拨盘不转), 左推 = +1, 右推 = -1。
-             * 这样 S1 拨到下(开摩擦轮)时拨盘不会自己转。 */
-            if (stick_x < -RC_DEADBAND)
-                shoot_cmd_send.burst_dir = 1.0f;
-            else if (stick_x > RC_DEADBAND)
-                shoot_cmd_send.burst_dir = -1.0f;
-            else
-                shoot_cmd_send.burst_dir = 0.0f;
-        }
+        /* 连发开关与方向: 只看【左摇杆】, 与 S1 无关。
+         * 摇杆居中 = 0(拨盘不转), 左推 = +1, 右推 = -1。
+         * 这样 S1 拨到下(开摩擦轮)时拨盘不会自己转。 */
+        if (stick_x < -RC_DEADBAND)
+            shoot_cmd_send.burst_dir = 1.0f;
+        else if (stick_x > RC_DEADBAND)
+            shoot_cmd_send.burst_dir = -1.0f;
+        else
+            shoot_cmd_send.burst_dir = 0.0f;
     }
 }
 
-/**
- * @brief 急停与恢复
- *   S1 打到下 = 全车零输出; 遥控器掉线 = 全车零输出。
- *   恢复条件: S1 回到上/中 且 遥控器在线。
- */
 #if RM_BENCH_SHOOT_ENABLE
 /**
  * @brief 台架调试: 不用遥控也能测发射机构
@@ -242,18 +267,11 @@ static void BenchShootOverride(float now)
 }
 #endif
 
-static void EmergencyHandler()
+static void EmergencyHandler(uint8_t rc_online)
 {
-    const uint8_t rc_online = RemoteControlIsOnline();
-
-    /* 急停: 右上拨杆(S2)拨到下 = 全车零输出; 遥控掉线 = 全车零输出
-     * (原来用 S1 下做急停, 但 S1 下现在定义为"开摩擦轮", 所以急停挪到 S2 下) */
-    if (switch_is_down(rc_data[TEMP].rc.switch_right)
-#if !RM_BENCH_SHOOT_ENABLE
-        || !rc_online
-#endif
-    )
+    if (!rc_online || switch_is_down(input.rc.switch_right))
     {
+        drive_state = DRIVE_WAIT_NEUTRAL;
         if (robot_state != ROBOT_STOP)
             LOGERROR("[CMD] emergency stop! (rc_online=%d)", rc_online);
         robot_state = ROBOT_STOP;
@@ -309,7 +327,13 @@ void RobotCMDTask()
         LOGINFO("[CMD] gimbal target aligned to current attitude");
     }
 
-    if (RemoteControlIsOnline())
+    const uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    const uint8_t rc_online = RemoteControlIsOnline();
+    input = rc_data[TEMP];
+    __set_PRIMASK(mask);
+
+    if (rc_online && !switch_is_down(input.rc.switch_right))
         RemoteControlSet(dt);
 
 #if RC_PIN_PROBE
@@ -375,7 +399,7 @@ void RobotCMDTask()
     }
 #endif
 
-    EmergencyHandler();
+    EmergencyHandler(rc_online);
 
 #if RM_BENCH_SHOOT_ENABLE
     BenchShootOverride(now); /* 台架: 覆盖成"发射开 + 按键切模式" */
