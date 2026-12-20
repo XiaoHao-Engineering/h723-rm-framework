@@ -288,6 +288,7 @@ static void EmergencyHandler(uint8_t rc_online)
         chassis_cmd_send.chassis_mode = CHASSIS_ZERO_FORCE;
         chassis_cmd_send.vx = 0.0f;
         chassis_cmd_send.vy = 0.0f;
+        chassis_cmd_send.wz = 0.0f;
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
         shoot_cmd_send.friction_mode = FRICTION_OFF;
         shoot_cmd_send.load_mode = LOAD_STOP;

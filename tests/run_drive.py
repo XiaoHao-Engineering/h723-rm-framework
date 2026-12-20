@@ -8,10 +8,10 @@ dirs = ["modules", "modules/remote", "modules/daemon", "modules/message_center",
         "modules/motor", "modules/motor/DJImotor", "modules/algorithm",
         "bsp/usart", "application", "application/rm_example",
         "application/rm_example/cmd", "application/rm_example/chassis",
-        "application/rm_example/chassis_omni"]
+        "application/rm_example/chassis_mecanum"]
 sources = ["tests/drive.c", "modules/remote/remote_control.c", "modules/daemon/daemon.c",
            "modules/message_center/message_center.c", "application/rm_example/cmd/robot_cmd.c",
-           "application/rm_example/chassis/chassis.c", "application/rm_example/chassis_omni/chassis_omni.c"]
+           "application/rm_example/chassis/chassis.c", "application/rm_example/chassis_mecanum/chassis_mecanum.c"]
 headers = {
     "main.h": """
 #include <stdint.h>

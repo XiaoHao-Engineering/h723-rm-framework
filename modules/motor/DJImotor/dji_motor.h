@@ -23,10 +23,27 @@
 
 #define DJI_MOTOR_CNT 12
 
+/* GM6020 控制帧选择：
+ *   1 = 电流控制帧 0x1FE(1~4) / 0x2FE(5~7)，电机需在 Assistant 里设为电流模式
+ *   0 = 电压控制帧 0x1FF(1~4) / 0x2FF(5~7)，电机需在 Assistant 里设为电压模式
+ *
+ * 手册指示灯：橙灯常亮 = “电流控制模式下接收到电压指令”，即电机是电流模式，
+ * 但代码发的是 0x1FF 电压帧。出现橙灯常亮时保持本宏为 1。
+ *
+ * 注意：0x1FE 与 0x1FF 共用 group 0。若同一总线上还有 M3508/M2006 的 ID 5~8
+ * （它们也用 group 0 / 0x1FF），不能同时开这个选项，需要分总线或改分组。
+ */
+#define DJI_GM6020_CURRENT_FRAME 1
+
 /* 滤波系数设置为1的时候即关闭滤波 */
 #define SPEED_SMOOTH_COEF 0.85f      // 最好大于0.85
 #define CURRENT_SMOOTH_COEF 0.9f     // 必须大于0.9
 #define ECD_ANGLE_COEF_DJI 0.043945f // (360/8192),将编码器值转化为角度制
+
+/* 电机过温保护(参考 C-Board): START 以上线性降额, CUTOFF 以上断输出 */
+#define DJI_MOTOR_TEMP_LIMIT_ENABLE 1
+#define DJI_MOTOR_TEMP_DERATE_START 70.0f
+#define DJI_MOTOR_TEMP_CUTOFF       85.0f
 
 /* DJI电机CAN反馈信息*/
 typedef struct
@@ -37,6 +54,7 @@ typedef struct
     float speed_aps;          // 角速度,单位为:度/秒
     int16_t real_current;     // 实际电流
     uint8_t temperature;      // 温度 Celsius
+    uint8_t ecd_inited;       // 1=已用首帧建立编码器基准,避免首帧误判跨半圈
 
     float total_angle;   // 总角度,注意方向
     int32_t total_round; // 总圈数,注意方向
@@ -59,8 +77,9 @@ typedef struct
 
     Motor_Type_e motor_type;        // 电机类型
     Motor_Working_Type_e stop_flag;
-    float runaway_ms; /* 失控看门狗累计时间(ms) */
-    uint8_t runaway_latch; /* 失控锁存: 1=已触发, 需显式 Stop 才能复位 */ // 启停标志
+    float runaway_ms;        /* 失控看门狗累计时间(ms) */
+    float runaway_start_spd; /* 反向判据计时起点的 |speed|(deg/s), 用于区分重装正常减速与真正失控 */
+    uint8_t runaway_latch;   /* 失控锁存: 1=已触发, 需显式 Stop 才能复位 */ // 启停标志
 
     float current_cmd; // 本周期算出的电流指令(counts), 功率限制可改写
 

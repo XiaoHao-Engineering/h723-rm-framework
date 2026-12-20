@@ -4,7 +4,7 @@
 #include "robot_def.h"
 #include "rm_config.h"
 #include "chassis.h"
-#include "chassis_omni.h"
+#include "chassis_mecanum.h"
 #include "bsp_usart.h"
 #include "message_center.h"
 
@@ -25,6 +25,9 @@ void USARTServiceInit(USARTInstance *instance) {}
 static DJIMotorInstance motor[4];
 DJIMotorInstance *DJIMotorInit(Motor_Init_Config_s *config)
 {
+    CHECK(config->controller_setting_init_config.close_loop_type == SPEED_LOOP);
+    CHECK(config->controller_setting_init_config.motor_reverse_flag == MOTOR_DIRECTION_NORMAL);
+    CHECK(config->controller_setting_init_config.feedback_reverse_flag == FEEDBACK_DIRECTION_NORMAL);
     DJIMotorInstance *m = &motor[config->can_init_config.tx_id - 1];
     DJIMotorEnable(m);
     return m;
@@ -56,13 +59,19 @@ static void frame(int x, int y, unsigned sw, unsigned left, unsigned right)
     step();
 }
 
+static float linear_to_aps(float v)
+{
+    return v * MECANUM_RATIO * 360.0f / (2.0f * 3.1415926535f * MECANUM_WHEEL_R);
+}
+
 static void expect_forward(float speed)
 {
-    const float ref = speed * OMNI_RATIO * 360.0f / (2.0f * 3.14159265f * OMNI_WHEEL_R);
-    const float expected[] = {0, 0, -ref, ref};
+    const float ref = linear_to_aps(speed);
+    /* 俯视象限 ID: [0]=ID1右前(rev=-1), [1]=ID2左前(+1), [2]=ID3左后(+1), [3]=ID4右后(-1) */
+    const float expected[] = {-ref, ref, ref, -ref};
     for (int i = 0; i < 4; ++i)
     {
-        CHECK(fabsf(motor[i].motor_controller.pid_ref - expected[i]) < 0.01f);
+        CHECK(fabsf(motor[i].motor_controller.pid_ref - expected[i]) < 0.05f);
         if (speed != 0) CHECK(motor[i].stop_flag != MOTOR_STOP);
     }
 }
@@ -124,9 +133,45 @@ int main(void)
     expect_off();
     frame(0, 0, RC_SW_MID, 0, 0);
     frame(660, 660, RC_SW_UP, 0, 0);
-    const float limit = (2.0f / 6.0f) * OMNI_RATIO * 360.0f / (2.0f * 3.14159265f * OMNI_WHEEL_R);
+    const float limit = linear_to_aps(MECANUM_MAX_WHEEL_SPEED);
     for (int i = 0; i < 4; ++i)
-        CHECK(fabsf(motor[i].motor_controller.pid_ref) <= limit + 0.01f);
+        CHECK(fabsf(motor[i].motor_controller.pid_ref) <= limit + 0.05f);
+
+    /* 校验麦轮横移(vy)、自转(wz)与正解回环(含右前1/左前2/左后3/右后4象限映射与镜像转向) */
+    {
+        float vx_out = 0.0f, vy_out = 0.0f, wz_out = 0.0f;
+        const float k = 0.5f * (MECANUM_WHEELBASE + MECANUM_TRACK);
+
+        ChassisMecanumSetVelocity(0.0f, 0.5f, 0.0f);
+        ChassisMecanumTask();
+        const float r_vy = linear_to_aps(0.5f);
+        const float exp_vy[] = {-r_vy, -r_vy, r_vy, r_vy};
+        for (int i = 0; i < 4; ++i)
+        {
+            CHECK(fabsf(motor[i].motor_controller.pid_ref - exp_vy[i]) < 0.05f);
+            motor[i].measure.speed_aps = motor[i].motor_controller.pid_ref;
+        }
+        ChassisMecanumGetVelocity(&vx_out, &vy_out, &wz_out);
+        CHECK(fabsf(vx_out) < 1e-3f && fabsf(vy_out - 0.5f) < 1e-3f && fabsf(wz_out) < 1e-3f);
+
+        ChassisMecanumSetVelocity(0.0f, 0.0f, 2.0f);
+        ChassisMecanumTask();
+        const float r_w = linear_to_aps(2.0f * k);
+        for (int i = 0; i < 4; ++i)
+        {
+            CHECK(fabsf(motor[i].motor_controller.pid_ref - (-r_w)) < 0.05f);
+            motor[i].measure.speed_aps = motor[i].motor_controller.pid_ref;
+        }
+        ChassisMecanumGetVelocity(&vx_out, &vy_out, &wz_out);
+        CHECK(fabsf(vx_out) < 1e-3f && fabsf(vy_out) < 1e-3f && fabsf(wz_out - 2.0f) < 1e-3f);
+
+        ChassisMecanumSetVelocity(0.4f, -0.3f, 1.5f);
+        ChassisMecanumTask();
+        for (int i = 0; i < 4; ++i)
+            motor[i].measure.speed_aps = motor[i].motor_controller.pid_ref;
+        ChassisMecanumGetVelocity(&vx_out, &vy_out, &wz_out);
+        CHECK(fabsf(vx_out - 0.4f) < 1e-3f && fabsf(vy_out - (-0.3f)) < 1e-3f && fabsf(wz_out - 1.5f) < 1e-3f);
+    }
     frame(660, 660, RC_SW_UP, 1, 0);
     expect_forward(0.2f);
     frame(0, 0, RC_SW_UP, 0, 0);

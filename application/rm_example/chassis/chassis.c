@@ -1,21 +1,20 @@
 /**
  * @file chassis.c
- * @brief 底盘应用: 4 x M3508 全向轮(十字布局), 运动学与电机注册都在 chassis_omni 里
+ * @brief 底盘应用: 4 x M3508 麦轮(O 型布局), 运动学与电机注册都在 chassis_mecanum 里
  *
  * 这一层只做三件事:
  *   1. 订阅 cmd 发来的底盘指令(vx/vy/wz + 模式);
  *   2. 把"云台系速度"旋到底盘系(offset_angle), 再按模式决定 wz;
- *   3. 把速度交给 ChassisOmniSetVelocity(), 由它做逆解、限幅、轮速环参考。
+ *   3. 把速度交给 ChassisMecanumSetVelocity(), 由它做逆解、限幅、轮速环参考。
  *
- * 注意: 这一版没有裁判系统 / 超级电容 / 底盘功率控制, 台架调试用。
- *       上整车后如果要功率限制, 在 chassis_omni.h 里改 OMNI_POWER_MAX。
+ * 注意: 比赛重装底盘功率限制建议通过 ChassisMecanumGetMotors() 接入 modules/power_control。
  */
 
 #include "chassis.h"
 #include "robot_def.h"
 #include "rm_config.h"
 
-#include "chassis_omni.h"
+#include "chassis_mecanum.h"
 #include "message_center.h"
 #include "general_def.h"
 #include "bsp_board.h"
@@ -39,13 +38,13 @@ static float Wrap180(float deg)
 
 void ChassisInit()
 {
-    /* 4 x M3508(全向轮) 在 CAN1 上注册, 见 chassis_omni.c */
-    ChassisOmniInit();
+    /* 4 x M3508(麦轮) 在 CAN1 上注册(右前=1 左前=2 左后=3 右后=4), 见 chassis_mecanum.c */
+    ChassisMecanumInit();
 
     chassis_sub = SubRegister("chassis_cmd", sizeof(Chassis_Ctrl_Cmd_s));
     chassis_pub = PubRegister("chassis_feed", sizeof(Chassis_Upload_Data_s));
 
-    LOGINFO("[chassis] omni 4-wheel chassis init");
+    LOGINFO("[chassis] mecanum 4-wheel chassis init");
 }
 
 /* 机器人底盘控制核心任务 */
@@ -62,7 +61,7 @@ void ChassisTask()
     {
     default:
     case CHASSIS_ZERO_FORCE: // 急停: 四轮零输出
-        ChassisOmniStop();
+        ChassisMecanumStop();
         PubPushMessage(chassis_pub, (void *)&chassis_feedback_data);
         return;
 
@@ -103,8 +102,8 @@ void ChassisTask()
     const float chassis_vy = chassis_cmd_recv.vx * s + chassis_cmd_recv.vy * c;
 
     /* ---------------- 3. 解算 + 下发 ---------------- */
-    ChassisOmniSetVelocity(chassis_vx, chassis_vy, wz_cmd);
-    ChassisOmniTask(); // 功率限幅 + 把轮速参考交给电机模块
+    ChassisMecanumSetVelocity(chassis_vx, chassis_vy, wz_cmd);
+    ChassisMecanumTask(); // 把轮速参考交给电机模块
 
     PubPushMessage(chassis_pub, (void *)&chassis_feedback_data);
 }

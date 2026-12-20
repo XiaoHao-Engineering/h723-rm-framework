@@ -4,6 +4,15 @@
 #include "bsp_log.h"
 #include "bsp_board.h"
 
+/* GM6020 控制帧：电流模式 0x1FE/0x2FE，电压模式 0x1FF/0x2FF */
+#if DJI_GM6020_CURRENT_FRAME
+#define DJI_GM6020_FRAME_ID_1 0x1FE
+#define DJI_GM6020_FRAME_ID_2 0x2FE
+#else
+#define DJI_GM6020_FRAME_ID_1 0x1FF
+#define DJI_GM6020_FRAME_ID_2 0x2FF
+#endif
+
 static uint8_t idx = 0; // register idx,是该文件的全局电机索引,在注册时使用
 /* DJI电机的实例,此处仅保存指针,内存的分配将通过电机实例初始化时通过malloc()进行 */
 static DJIMotorInstance *dji_motor_instance[DJI_MOTOR_CNT] = {NULL}; // 会在control任务中遍历该指针数组进行pid计算
@@ -13,59 +22,59 @@ static DJIMotorInstance *dji_motor_instance[DJI_MOTOR_CNT] = {NULL}; // 会在co
  *        can_instance 专门负责发送, 这些实例只在本地使用, 不注册到 bsp_can.
  *
  *        C610(m2006)/C620(m3508): 0x1FF, 0x200
- *        GM6020:                  0x1FF, 0x2FF
+ *        GM6020:                  0x1FE, 0x2FE（电流模式；DJI_GM6020_CURRENT_FRAME=0 时为 0x1FF/0x2FF）
  *        反馈(rx_id): GM6020: 0x204+id ; C610/C620: 0x200+id
  *
- *        下标: bus0: [0]0x1FF [1]0x200 [2]0x2FF
- *              bus1: [3]0x1FF [4]0x200 [5]0x2FF
- *              bus2: [6]0x1FF [7]0x200 [8]0x2FF
+ *        下标: bus0: [0]GM6020_1 [1]0x200 [2]GM6020_2
+ *              bus1: [3]GM6020_1 [4]0x200 [5]GM6020_2
+ *              bus2: [6]GM6020_1 [7]0x200 [8]GM6020_2
  */
 static CANInstance sender_assignment[DEVICE_CAN_CNT * 3] = {
-    [0] = {.can_handle = BOARD_CAN1, .txconf = {.Identifier = 0x1ff, .IdType = FDCAN_STANDARD_ID,
+    [0] = {.can_handle = BOARD_CAN1, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_1, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
-           .tx_len = 8, .tx_id = 0x1ff},
+           .tx_len = 8, .tx_id = DJI_GM6020_FRAME_ID_1},
     [1] = {.can_handle = BOARD_CAN1, .txconf = {.Identifier = 0x200, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
            .tx_len = 8, .tx_id = 0x200},
-    [2] = {.can_handle = BOARD_CAN1, .txconf = {.Identifier = 0x2ff, .IdType = FDCAN_STANDARD_ID,
+    [2] = {.can_handle = BOARD_CAN1, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_2, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
-           .tx_len = 8, .tx_id = 0x2ff},
-    [3] = {.can_handle = BOARD_CAN2, .txconf = {.Identifier = 0x1ff, .IdType = FDCAN_STANDARD_ID,
+           .tx_len = 8, .tx_id = DJI_GM6020_FRAME_ID_2},
+    [3] = {.can_handle = BOARD_CAN2, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_1, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
-           .tx_len = 8, .tx_id = 0x1ff},
+           .tx_len = 8, .tx_id = DJI_GM6020_FRAME_ID_1},
     [4] = {.can_handle = BOARD_CAN2, .txconf = {.Identifier = 0x200, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
            .tx_len = 8, .tx_id = 0x200},
-    [5] = {.can_handle = BOARD_CAN2, .txconf = {.Identifier = 0x2ff, .IdType = FDCAN_STANDARD_ID,
+    [5] = {.can_handle = BOARD_CAN2, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_2, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
-           .tx_len = 8, .tx_id = 0x2ff},
-    [6] = {.can_handle = BOARD_CAN3, .txconf = {.Identifier = 0x1ff, .IdType = FDCAN_STANDARD_ID,
+           .tx_len = 8, .tx_id = DJI_GM6020_FRAME_ID_2},
+    [6] = {.can_handle = BOARD_CAN3, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_1, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
-           .tx_len = 8, .tx_id = 0x1ff},
+           .tx_len = 8, .tx_id = DJI_GM6020_FRAME_ID_1},
     [7] = {.can_handle = BOARD_CAN3, .txconf = {.Identifier = 0x200, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
            .tx_len = 8, .tx_id = 0x200},
-    [8] = {.can_handle = BOARD_CAN3, .txconf = {.Identifier = 0x2ff, .IdType = FDCAN_STANDARD_ID,
+    [8] = {.can_handle = BOARD_CAN3, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_2, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
-           .tx_len = 8, .tx_id = 0x2ff},
+           .tx_len = 8, .tx_id = DJI_GM6020_FRAME_ID_2},
 };
 
 /**
@@ -97,18 +106,6 @@ static void MotorSenderGrouping(DJIMotorInstance *motor, CAN_Init_Config_s *conf
     uint8_t motor_send_num;
     uint8_t motor_grouping;
     uint8_t bus_base = DJIMotorBusIndex(config->can_handle) * 3; // 每条总线有 3 个发送分组
-
-    /* 检查是否发生id冲突 */
-    for (size_t i = 0; i < idx; ++i)
-    {
-        if (dji_motor_instance[i]->motor_can_instance->can_handle == config->can_handle &&
-            dji_motor_instance[i]->motor_can_instance->rx_id == config->rx_id && config->rx_id != 0)
-        {
-            LOGERROR("[dji_motor] ID crash. Check in debug mode, add dji_motor_instance to watch to get more information.");
-            while (1)
-                LOGERROR("[dji_motor] id [%d], can bus [%d]", (int)config->rx_id, (int)(bus_base / 3 + 1));
-        }
-    }
 
     switch (motor->motor_type)
     {
@@ -146,6 +143,18 @@ static void MotorSenderGrouping(DJIMotorInstance *motor, CAN_Init_Config_s *conf
             LOGERROR("[dji_motor]You must not register other motors using the API of DJI motor.");
     }
 
+    /* 检查是否发生id冲突(必须在算出 config->rx_id 之后检查) */
+    for (size_t i = 0; i < idx; ++i)
+    {
+        if (dji_motor_instance[i]->motor_can_instance->can_handle == config->can_handle &&
+            dji_motor_instance[i]->motor_can_instance->rx_id == config->rx_id && config->rx_id != 0)
+        {
+            LOGERROR("[dji_motor] ID crash. Check in debug mode, add dji_motor_instance to watch to get more information.");
+            while (1)
+                LOGERROR("[dji_motor] id [%d], can bus [%d]", (int)config->rx_id, (int)(bus_base / 3 + 1));
+        }
+    }
+
     sender_enable_flag[motor_grouping] = 1; // 设置发送标志位,防止发送空帧
     motor->message_num = motor_send_num;
     motor->sender_group = motor_grouping;
@@ -176,11 +185,20 @@ static void DecodeDJIMotor(CANInstance *_instance)
                             CURRENT_SMOOTH_COEF * (float)((int16_t)(rxbuff[4] << 8 | rxbuff[5]));
     measure->temperature = rxbuff[6];
 
-    // 多圈角度计算,前提是假设两次采样间电机转过的角度小于180°
-    if (measure->ecd - measure->last_ecd > 4096)
-        measure->total_round--;
-    else if (measure->ecd - measure->last_ecd < -4096)
-        measure->total_round++;
+    // 首帧只建立编码器基准,避免初始 ecd>4096 被误判为反向跨圈
+    if (!measure->ecd_inited)
+    {
+        measure->ecd_inited = 1;
+        measure->last_ecd = measure->ecd;
+    }
+    else
+    {
+        // 多圈角度计算,前提是假设两次采样间电机转过的角度小于180°
+        if (measure->ecd - measure->last_ecd > 4096)
+            measure->total_round--;
+        else if (measure->ecd - measure->last_ecd < -4096)
+            measure->total_round++;
+    }
     measure->total_angle = measure->total_round * 360 + measure->angle_single_round;
 }
 
@@ -232,7 +250,7 @@ DJIMotorInstance *DJIMotorInit(Motor_Init_Config_s *config)
     Daemon_Init_Config_s daemon_config = {
         .callback = DJIMotorLostCallback,
         .owner_id = instance,
-        .reload_count = 2, // 20ms未收到数据则丢失
+        .reload_count = 10, // 100ms未收到数据则丢失(参考 C-Board, 避免总线抖动误判)
     };
     instance->daemon = DaemonRegister(&daemon_config);
 
@@ -256,6 +274,8 @@ void DJIMotorStop(DJIMotorInstance *motor)
 {
     motor->stop_flag = MOTOR_STOP;
     motor->runaway_latch = 0; /* 显式停止 = 人工复位失控锁存 */
+    motor->runaway_ms = 0.0f;
+    motor->runaway_start_spd = 0.0f;
 }
 
 void DJIMotorEnable(DJIMotorInstance *motor)
@@ -298,7 +318,11 @@ void DJIMotorRegisterOutputHook(DJIMotorOutputHook hook)
 static void DJI_RunawayGuard(DJIMotorInstance *motor, float ref, float speed)
 {
     const float cmd_abs = (motor->current_cmd >= 0.0f) ? motor->current_cmd : -motor->current_cmd;
-    const float out_lim = motor->motor_controller.current_PID.MaxOut;
+    float out_lim = (motor->motor_settings.close_loop_type & CURRENT_LOOP)
+                        ? motor->motor_controller.current_PID.MaxOut
+                        : motor->motor_controller.speed_PID.MaxOut;
+    if (out_lim <= 0.0f)
+        out_lim = (motor->motor_type == GM6020) ? 30000.0f : 16384.0f;
     const float ref_abs = (ref >= 0.0f) ? ref : -ref;
     const float spd_abs = (speed >= 0.0f) ? speed : -speed;
     uint8_t bad = 0;
@@ -309,10 +333,20 @@ static void DJI_RunawayGuard(DJIMotorInstance *motor, float ref, float speed)
         bad = 1;
         why = "ref=0 but current saturated";
     }
-    else if ((motor->motor_settings.feedback_reverse_flag != FEEDBACK_DIRECTION_REVERSE) &&
-             (ref_abs > 500.0f) && (spd_abs > 1000.0f) && ((ref * speed) < 0.0f))
+    else if ((ref_abs > 500.0f) && (spd_abs > 1000.0f) && ((ref * speed) < 0.0f))
     {
-        /* 注意: 输出被反向的电机(等价对调相线)符号天然相反, 必须豁免本判据 */
+        /* 区分重装急刹/反打减速与真正的正反馈飞车:
+         * 正常反打减速时 |speed| 持续下降, 下降超过 300 deg/s(50 rpm) 即刷新基准不计失控 */
+        if (motor->runaway_ms <= 0.0f || motor->runaway_start_spd <= 0.0f)
+        {
+            motor->runaway_start_spd = spd_abs;
+        }
+        else if (spd_abs + 300.0f < motor->runaway_start_spd)
+        {
+            motor->runaway_start_spd = spd_abs;
+            motor->runaway_ms = 0.0f;
+            return;
+        }
         bad = 1;
         why = "cmd/feedback sign mismatch";
     }
@@ -320,6 +354,7 @@ static void DJI_RunawayGuard(DJIMotorInstance *motor, float ref, float speed)
     if (!bad)
     {
         motor->runaway_ms = 0.0f;
+        motor->runaway_start_spd = 0.0f;
         return;
     }
 
@@ -331,6 +366,7 @@ static void DJI_RunawayGuard(DJIMotorInstance *motor, float ref, float speed)
     motor->runaway_latch = 1;
     motor->current_cmd = 0.0f;
     motor->runaway_ms = 0.0f;
+    motor->runaway_start_spd = 0.0f;
     motor->motor_controller.speed_PID.Iout = 0.0f;
     motor->motor_controller.current_PID.Iout = 0.0f;
     LOGERROR("[dji_motor] RUNAWAY: bus[%d] id[%d] %s -> FORCE STOP",
@@ -385,6 +421,9 @@ void DJIMotorControl()
         }
 
         // 计算速度环
+        uint8_t speed_loop_active = 0;
+        float speed_ref = 0.0f;
+        float speed_measure = 0.0f;
         if ((motor_setting->close_loop_type & SPEED_LOOP) && (motor_setting->outer_loop_type & (ANGLE_LOOP | SPEED_LOOP)))
         {
             if (motor_setting->feedforward_flag & SPEED_FEEDFORWARD)
@@ -399,6 +438,10 @@ void DJIMotorControl()
              * I = -Kp(r - (-s)) = -Kp(r + s), 极点 1+kKp>0 恒稳定, 且转向相反。 */
             if (motor_setting->feedback_reverse_flag == FEEDBACK_DIRECTION_REVERSE)
                 pid_measure = -pid_measure;
+
+            speed_loop_active = 1;
+            speed_ref = pid_ref;
+            speed_measure = pid_measure;
             pid_ref = PIDCalculate(&motor_controller->speed_PID, pid_measure, pid_ref);
         }
 
@@ -407,8 +450,12 @@ void DJIMotorControl()
             pid_ref += *motor_controller->current_feedforward_ptr;
         if (motor_setting->close_loop_type & CURRENT_LOOP)
         {
-            /* 电流是"设备侧"量, 不做方向映射(文档: 直接电流/力矩输出不由轴方向换算) */
-            pid_ref = PIDCalculate(&motor_controller->current_PID, measure->real_current, pid_ref);
+            /* 若下面输出要按 feedback_reverse_flag 取反, 电流反馈也必须同向映射,
+             * 否则电流环退化为正反馈。 */
+            float cur_measure = (float)measure->real_current;
+            if (motor_setting->feedback_reverse_flag == FEEDBACK_DIRECTION_REVERSE)
+                cur_measure = -cur_measure;
+            pid_ref = PIDCalculate(&motor_controller->current_PID, cur_measure, pid_ref);
         }
 
         /* 把输出轴闭环结果映回驱动方向(与上面的"测量取反"配对) */
@@ -417,7 +464,8 @@ void DJIMotorControl()
 
         motor->current_cmd = pid_ref;
 
-        DJI_RunawayGuard(motor, pid_ref, measure->speed_aps);
+        if (speed_loop_active)
+            DJI_RunawayGuard(motor, speed_ref, speed_measure);
     }
 
     /* 钩子: 功率限制在这里统一改写各电机的 current_cmd */
@@ -430,10 +478,27 @@ void DJIMotorControl()
         motor = dji_motor_instance[i];
         float cmd = motor->current_cmd;
 
-        if (cmd > 16384.0f)
-            cmd = 16384.0f;
-        if (cmd < -16384.0f)
-            cmd = -16384.0f;
+#if DJI_MOTOR_TEMP_LIMIT_ENABLE
+        /* 过温保护: START 以上线性降额, CUTOFF 以上断输出(防重装持续大电流烧电机/电调) */
+        const float temp = (float)motor->measure.temperature;
+        if (temp >= DJI_MOTOR_TEMP_CUTOFF)
+        {
+            cmd = 0.0f;
+        }
+        else if (temp > DJI_MOTOR_TEMP_DERATE_START)
+        {
+            const float temp_scale = (DJI_MOTOR_TEMP_CUTOFF - temp) /
+                                     (DJI_MOTOR_TEMP_CUTOFF - DJI_MOTOR_TEMP_DERATE_START);
+            cmd *= temp_scale;
+        }
+#endif
+
+        /* GM6020 电流帧范围 ±30000（±3A）；M3508/M2006 ±16384 */
+        const float out_limit = (motor->motor_type == GM6020) ? 30000.0f : 16384.0f;
+        if (cmd > out_limit)
+            cmd = out_limit;
+        if (cmd < -out_limit)
+            cmd = -out_limit;
         set = (int16_t)cmd;
 
         group = motor->sender_group;

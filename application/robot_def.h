@@ -72,8 +72,8 @@
 #define TRACK_WIDTH 300             // 横向轮距
 #define CENTER_GIMBAL_OFFSET_X 0    // 云台旋转中心距底盘几何中心的距离(前后)
 #define CENTER_GIMBAL_OFFSET_Y 0    // 云台旋转中心距底盘几何中心的距离(左右)
-#define RADIUS_WHEEL 76             // 轮子半径(mm), 与全向轮 OMNI_WHEEL_R 保持一致
-#define REDUCTION_RATIO_WHEEL (268.0f / 17.0f) // 底盘电机减速比(与全向轮一致: 268/17)
+#define RADIUS_WHEEL 76             // 轮子半径(mm), 与麦轮 MECANUM_WHEEL_R 保持一致
+#define REDUCTION_RATIO_WHEEL (3591.0f / 187.0f) // 底盘电机减速比(M3508 P19, 与 C-Board 一致: 3591/187)
 
 #define GYRO2GIMBAL_DIR_YAW 1   // 陀螺仪数据相较于云台的yaw的方向,1为相同,-1为相反
 #define GYRO2GIMBAL_DIR_PITCH 1 // 陀螺仪数据相较于云台的pitch的方向
