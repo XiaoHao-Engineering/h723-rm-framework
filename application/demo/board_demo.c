@@ -18,6 +18,16 @@
 #include "buzzer.h"
 #include "daemon.h"
 #include "vofa.h"
+
+#if DEMO_SMC_GM6020_ENABLE
+#include "smc_demo.h"
+#endif
+#if DEMO_DM4310_1TO4_ENABLE
+#include "dm4310_demo.h"
+#endif
+#if DEMO_ARM_ENABLE
+#include "arm_demo.h"
+#endif
 #if DEMO_DM_MOTOR_ENABLE
 #include "dm_motor.h"
 static DMMotorInstance *demo_dm_motor;
@@ -74,7 +84,9 @@ static uint8_t demo_song_idx = 0;
 
 /* 示例 app 的周期任务时间戳 */
 static float demo_last_led;
+#if !DEMO_SKIP_INS
 static float demo_last_log;
+#endif
 
 void BoardDemoInit(void)
 {
@@ -91,12 +103,28 @@ void BoardDemoInit(void)
     /* ---------------- 2. 姿态解算 ---------------- */
     /* INS_Init() 会初始化 BMI088(SPI2) 并等待其就绪, 然后做静置标定(最长 12 秒).
      * 这 12 秒内不会有新日志, 板子必须保持静止, 否则标定会被打断重来. */
+#if DEMO_SKIP_INS
+    /* 电机/机械臂测试不跑 IMU: 少一个 1kHz 任务, 也省掉 12s 静置标定 */
+    demo_imu = NULL;
+    LOGINFO("[demo] stage 2/4 INS skipped (DEMO_SKIP_INS=1)");
+#else
 #if DEMO_LED_ENABLE
     BSPWS2812SetRGB(0, 0, 60); /* 蓝: 正在初始化/标定 IMU */
 #endif
     LOGINFO("[demo] stage 2/4 INS init (LED=blue, keep still up to 12s)");
     demo_imu = INS_Init();
     LOGINFO("[demo] stage 2/4 INS done");
+#endif
+
+#if DEMO_SMC_GM6020_ENABLE
+    /* 单台 GM6020 + 正弦 SMC: 注册在 CAN2/ID1, 开环电流 */
+    SMCDemoInit();
+#endif
+
+#if DEMO_DM4310_1TO4_ENABLE
+    /* 达妙 4310 V1.1 V2 一拖四双环调参 demo: CAN1/ID1 + USART1 双向调参 */
+    DM4310DemoInit();
+#endif
 
 #if DEMO_DM_MOTOR_ENABLE
     /* ---------------- 3. 达妙电机(可选) ---------------- */
@@ -200,6 +228,13 @@ void BoardDemoInit(void)
 
 #endif
 
+#if DEMO_ARM_ENABLE
+    /* ---------------- 7. 4 轴机械臂(3×MG996R + 1×MG90S) ----------------
+     * 舵机接板载 PWM1~PWM4(PE9/PE13/PA0/PA2), DR16 接板载 SBUS 口(UART5/PD2);
+     * 软限位、限位锁定、速率限制、上电回中互锁都在 arm_demo.c 里 */
+    ArmDemoInit();
+#endif
+
     LOGINFO("[demo] board demo app init done");
 }
 
@@ -273,7 +308,11 @@ void BoardDemoTask(void)
 #endif
 
     /* ---------------- 4. VOFA+ 波形输出(100Hz) ---------------- */
-#if DEMO_VOFA_ENABLE
+#if DEMO_SMC_GM6020_ENABLE
+    SMCDemoTask();
+#elif DEMO_DM4310_1TO4_ENABLE
+    DM4310DemoTask();
+#elif (DEMO_VOFA_ENABLE && !DEMO_ARM_ENABLE)
     {
         float send[6] = {
             demo_imu->Yaw,
@@ -287,7 +326,13 @@ void BoardDemoTask(void)
     }
 #endif
 
+#if DEMO_ARM_ENABLE
+    /* ---------------- 4.5 机械臂舵机控制(100Hz) ---------------- */
+    ArmDemoTask();
+#endif
+
     /* ---------------- 5. 1Hz 日志 ---------------- */
+#if !DEMO_SKIP_INS
     if (now - demo_last_log >= 1.0f)
     {
         demo_last_log = now;
@@ -295,6 +340,7 @@ void BoardDemoTask(void)
                 (int)(demo_imu->Yaw * 100), (int)(demo_imu->Pitch * 100), (int)(demo_imu->Roll * 100),
                 (int)(ADCGetVbatVoltage() * 1000), (int)ADCGetChipTemperature());
     }
+#endif
 
 #if DEMO_REMOTE_ENABLE
     /* ---------------- 6. 遥控器数据(5Hz) ---------------- */

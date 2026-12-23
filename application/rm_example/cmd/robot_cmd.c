@@ -50,11 +50,15 @@ static RC_ctrl_t input; // 本周期使用同一帧的按键、摇杆和急停�
 static Robot_Status_e robot_state;
 static float last_tick = 0.0f;
 
-/* 首次对准标志: 上电时云台的物理位置是任意的, 如果直接把 pitch 目标设成 0,
- * 一使能小 P 就会往 0 度猛拉一下(可能撞限位)。所以等 IMU 有数据后,
- * 先把目标"对齐"到当前实际角度, 之后再让摇杆去改。 */
-static uint8_t cmd_seeded = 0;
-static uint16_t seed_cnt = 0;
+/* 逐轴对齐标志: 上电或急停恢复后，仅在收到新鲜在线反馈时逐轴贴合实际角度，避免阶跃 */
+static uint8_t x_seeded = 0;
+static uint8_t y_seeded = 0;
+static uint8_t claw_seeded = 0;
+
+/* 发射重新武装保护: 急停/离线后须右拨杆回中且左摇杆居中才允许发射 */
+static uint8_t shoot_armed = 0;
+static uint8_t prev_sw_r = 0;
+static uint8_t single_shot_seq = 0;
 
 /* 把角度归一化到 [-180, 180] */
 static float Wrap180(float deg)
@@ -91,9 +95,10 @@ void RobotCMDInit()
     shoot_cmd_pub = PubRegister("shoot_cmd", sizeof(Shoot_Ctrl_Cmd_s));
     shoot_feed_sub = SubRegister("shoot_feed", sizeof(Shoot_Upload_Data_s));
 
-    /* 上电时云台目标对准当前的 IMU 朝向, 避免第一次收到摇杆就阶跃 */
-    gimbal_cmd_send.yaw = 0.0f;
-    gimbal_cmd_send.pitch = 0.0f;
+    /* 上电初始目标归零（首帧在线后对齐到当前实际角度，避免使能阶跃） */
+    gimbal_cmd_send.x_pos_deg = 0.0f;
+    gimbal_cmd_send.y_pos_deg = 0.0f;
+    gimbal_cmd_send.claw_pos_deg = 0.0f;
 
     shoot_cmd_send.shoot_mode = SHOOT_OFF;
     shoot_cmd_send.friction_mode = FRICTION_OFF;
@@ -186,47 +191,93 @@ static void SetChassisInput(void)
 
 static void RemoteControlSet(float dt)
 {
-    /* ---------------- 云台(增量控制) ---------------- */
-    const float yaw_rate = StickNorm(input.rc.rocker_l_, RC_DEADBAND);
-    const float pitch_rate = StickNorm(input.rc.rocker_l1, RC_DEADBAND);
+    const uint8_t sw_l = input.rc.switch_left;
+    const uint8_t sw_r = input.rc.switch_right;
 
-    gimbal_cmd_send.yaw += RC_YAW_SIGN * yaw_rate * YAW_STICK_RATE_DEG_S * dt;
-    gimbal_cmd_send.pitch += RC_PITCH_SIGN * pitch_rate * PITCH_STICK_RATE_DEG_S * dt;
+    /* ---------------- 云台 X/Y 与 CAN3 夹爪（增量位置控制）----------------
+     * 左拨杆中: 左摇杆竖直 -> X轴龙门架, 左摇杆水平 -> Y轴2006, 拨轮 -> DM4310夹爪
+     * 左拨杆下: 发射模式（暂停修改 X/Y，避免左摇杆同时动云台与连发）
+     * 左拨杆上: 安全待机（仍允许拨轮微调夹爪） */
+    if (switch_is_mid(sw_l))
+    {
+        const float x_rate = StickNorm(input.rc.rocker_l1, RC_DEADBAND);
+        const float y_rate = StickNorm(input.rc.rocker_l_, RC_DEADBAND);
 
-    /* 云台限位: 只夹 pitch, yaw 可以连续转 */
-    if (gimbal_cmd_send.pitch > PITCH_CMD_MAX_DEG)
-        gimbal_cmd_send.pitch = PITCH_CMD_MAX_DEG;
-    if (gimbal_cmd_send.pitch < PITCH_CMD_MIN_DEG)
-        gimbal_cmd_send.pitch = PITCH_CMD_MIN_DEG;
+        if (x_seeded)
+        {
+            gimbal_cmd_send.x_pos_deg += RC_X_SIGN * x_rate * GIMBAL_X_STICK_RATE_DEG_S * dt;
+            if (gimbal_cmd_send.x_pos_deg > GIMBAL_X_MAX_OUT_DEG)
+                gimbal_cmd_send.x_pos_deg = GIMBAL_X_MAX_OUT_DEG;
+            else if (gimbal_cmd_send.x_pos_deg < GIMBAL_X_MIN_OUT_DEG)
+                gimbal_cmd_send.x_pos_deg = GIMBAL_X_MIN_OUT_DEG;
+        }
+        if (y_seeded)
+        {
+            gimbal_cmd_send.y_pos_deg += RC_Y_SIGN * y_rate * GIMBAL_Y_STICK_RATE_DEG_S * dt;
+            if (gimbal_cmd_send.y_pos_deg > GIMBAL_Y_MAX_OUT_DEG)
+                gimbal_cmd_send.y_pos_deg = GIMBAL_Y_MAX_OUT_DEG;
+            else if (gimbal_cmd_send.y_pos_deg < GIMBAL_Y_MIN_OUT_DEG)
+                gimbal_cmd_send.y_pos_deg = GIMBAL_Y_MIN_OUT_DEG;
+        }
+    }
 
-    gimbal_cmd_send.gimbal_mode = GIMBAL_GYRO_MODE;
+    if (claw_seeded)
+    {
+        const float claw_rate = StickNorm(input.rc.dial, RC_DIAL_DEADBAND);
+        gimbal_cmd_send.claw_pos_deg += RC_CLAW_SIGN * claw_rate * CLAW_STICK_RATE_DEG_S * dt;
+        if (gimbal_cmd_send.claw_pos_deg > CLAW_MAX_DEG)
+            gimbal_cmd_send.claw_pos_deg = CLAW_MAX_DEG;
+        else if (gimbal_cmd_send.claw_pos_deg < CLAW_MIN_DEG)
+            gimbal_cmd_send.claw_pos_deg = CLAW_MIN_DEG;
+    }
+
+    gimbal_cmd_send.gimbal_mode = GIMBAL_FREE_MODE;
 
     SetChassisInput();
 
-    /* 发射机构沿用原有拨杆与左摇杆映射。 */
+    /* ---------------- 发射机构（带重新武装保护）---------------- */
     {
-        const uint8_t sw2 = input.rc.switch_right;
-        const int16_t stick_x = input.rc.rocker_l_; /* DBUS 左摇杆水平, 左为负 */
+        const int16_t stick_x = input.rc.rocker_l_; /* 左摇杆水平 */
+        const uint8_t stick_mid = (abs(stick_x) <= RC_DEADBAND) ? 1u : 0u;
 
-        /* S2 中 = 连发(速度模式); S2 上 = 单发(角度模式, 见 shoot.c angle_mode) */
-        shoot_cmd_send.load_mode = switch_is_mid(sw2) ? LOAD_BURSTFIRE : LOAD_1_BULLET;
+        if (!shoot_armed)
+        {
+            shoot_cmd_send.load_mode = LOAD_STOP;
+            shoot_cmd_send.friction_mode = FRICTION_OFF;
+            shoot_cmd_send.burst_dir = 0.0f;
+            if (switch_is_mid(sw_r) && stick_mid && !switch_is_down(sw_l))
+                shoot_armed = 1u;
+        }
+        else
+        {
+            /* 仅在已武装状态下的 中档 -> 上档 边沿触发单发事件 */
+            if (switch_is_mid(prev_sw_r) && switch_is_up(sw_r))
+                single_shot_seq++;
+
+            shoot_cmd_send.single_shot_seq = single_shot_seq;
+            shoot_cmd_send.load_mode = switch_is_mid(sw_r) ? LOAD_BURSTFIRE : LOAD_1_BULLET;
 
 #if RM_FRICTION_WHEEL_ENABLE
-        /* 摩擦轮: 左上拨杆(S1)拨到下 -> 开(速度环控速); 其它位置 -> 关 */
-        shoot_cmd_send.friction_mode = switch_is_down(input.rc.switch_left) ? FRICTION_ON : FRICTION_OFF;
+            shoot_cmd_send.friction_mode = switch_is_down(sw_l) ? FRICTION_ON : FRICTION_OFF;
 #else
-        shoot_cmd_send.friction_mode = FRICTION_OFF; /* 摩擦轮还没接 */
+            shoot_cmd_send.friction_mode = FRICTION_OFF;
 #endif
 
-        /* 连发开关与方向: 只看【左摇杆】, 与 S1 无关。
-         * 摇杆居中 = 0(拨盘不转), 左推 = +1, 右推 = -1。
-         * 这样 S1 拨到下(开摩擦轮)时拨盘不会自己转。 */
-        if (stick_x < -RC_DEADBAND)
-            shoot_cmd_send.burst_dir = 1.0f;
-        else if (stick_x > RC_DEADBAND)
-            shoot_cmd_send.burst_dir = -1.0f;
-        else
-            shoot_cmd_send.burst_dir = 0.0f;
+            if (switch_is_down(sw_l) && switch_is_mid(sw_r))
+            {
+                if (stick_x < -RC_DEADBAND)
+                    shoot_cmd_send.burst_dir = 1.0f;
+                else if (stick_x > RC_DEADBAND)
+                    shoot_cmd_send.burst_dir = -1.0f;
+                else
+                    shoot_cmd_send.burst_dir = 0.0f;
+            }
+            else
+            {
+                shoot_cmd_send.burst_dir = 0.0f;
+            }
+        }
+        prev_sw_r = sw_r;
     }
 }
 
@@ -269,9 +320,18 @@ static void BenchShootOverride(float now)
 
 static void EmergencyHandler(uint8_t rc_online)
 {
-    if (!rc_online || switch_is_down(input.rc.switch_right))
+    const uint8_t sw_r = input.rc.switch_right;
+    const uint8_t sw_r_run_valid = (switch_is_mid(sw_r) || switch_is_up(sw_r)) ? 1u : 0u;
+    const uint8_t manual_reset = (rc_online && switch_is_down(sw_r)) ? 1u : 0u;
+
+    if (!rc_online || !sw_r_run_valid)
     {
         drive_state = DRIVE_WAIT_NEUTRAL;
+        shoot_armed = 0u;
+        prev_sw_r = sw_r;
+        x_seeded = 0u;
+        y_seeded = 0u;
+        claw_seeded = 0u;
         if (robot_state != ROBOT_STOP)
             LOGERROR("[CMD] emergency stop! (rc_online=%d)", rc_online);
         robot_state = ROBOT_STOP;
@@ -281,6 +341,9 @@ static void EmergencyHandler(uint8_t rc_online)
         robot_state = ROBOT_READY;
         LOGINFO("[CMD] reinstate, robot ready");
     }
+
+    gimbal_cmd_send.manual_fault_reset = manual_reset;
+    shoot_cmd_send.manual_fault_reset = manual_reset;
 
     if (robot_state == ROBOT_STOP)
     {
@@ -292,10 +355,11 @@ static void EmergencyHandler(uint8_t rc_online)
         shoot_cmd_send.shoot_mode = SHOOT_OFF;
         shoot_cmd_send.friction_mode = FRICTION_OFF;
         shoot_cmd_send.load_mode = LOAD_STOP;
+        shoot_cmd_send.burst_dir = 0.0f;
     }
     else
     {
-        shoot_cmd_send.shoot_mode = SHOOT_ON;
+        shoot_cmd_send.shoot_mode = shoot_armed ? SHOOT_ON : SHOOT_OFF;
     }
 }
 
@@ -308,24 +372,39 @@ void RobotCMDTask()
         dt = 0.01f;
     last_tick = now;
 
-    /* 从其他应用获取回传数据 */
-    SubGetMessage(gimbal_feed_sub, &gimbal_fetch_data);
+    /* 从其他应用获取新鲜回传数据 */
+    const uint8_t gimbal_fresh = SubGetMessage(gimbal_feed_sub, &gimbal_fetch_data);
     SubGetMessage(chassis_feed_sub, &chassis_fetch_data);
     SubGetMessage(shoot_feed_sub, &shoot_fetch_data);
 
     CalcOffsetAngle();
 
-    /* 上电后 ~200ms(等 INS 出数据)把云台目标对齐到当前姿态, 避免使能瞬间阶跃 */
-    if (!cmd_seeded && ++seed_cnt > 20)
+    /* 逐轴对齐：仅用新鲜且在线的反馈对齐对应轴；离线即清除对齐标志 */
+    if (gimbal_fresh)
     {
-        cmd_seeded = 1;
-        gimbal_cmd_send.yaw = gimbal_fetch_data.gimbal_imu_data.YawTotalAngle;
-        gimbal_cmd_send.pitch = gimbal_fetch_data.pitch_abs_deg;
-        if (gimbal_cmd_send.pitch > PITCH_CMD_MAX_DEG)
-            gimbal_cmd_send.pitch = PITCH_CMD_MAX_DEG;
-        if (gimbal_cmd_send.pitch < PITCH_CMD_MIN_DEG)
-            gimbal_cmd_send.pitch = PITCH_CMD_MIN_DEG;
-        LOGINFO("[CMD] gimbal target aligned to current attitude");
+        if (!gimbal_fetch_data.x_online)
+            x_seeded = 0u;
+        else if (!x_seeded)
+        {
+            gimbal_cmd_send.x_pos_deg = gimbal_fetch_data.x_pos_deg;
+            x_seeded = 1u;
+        }
+
+        if (!gimbal_fetch_data.y_online)
+            y_seeded = 0u;
+        else if (!y_seeded)
+        {
+            gimbal_cmd_send.y_pos_deg = gimbal_fetch_data.y_pos_deg;
+            y_seeded = 1u;
+        }
+
+        if (!gimbal_fetch_data.claw_online)
+            claw_seeded = 0u;
+        else if (!claw_seeded)
+        {
+            gimbal_cmd_send.claw_pos_deg = gimbal_fetch_data.claw_pos_deg;
+            claw_seeded = 1u;
+        }
     }
 
     const uint32_t mask = __get_PRIMASK();
@@ -334,7 +413,7 @@ void RobotCMDTask()
     input = rc_data[TEMP];
     __set_PRIMASK(mask);
 
-    if (rc_online && !switch_is_down(input.rc.switch_right))
+    if (rc_online && (switch_is_mid(input.rc.switch_right) || switch_is_up(input.rc.switch_right)))
         RemoteControlSet(dt);
 
 #if RC_PIN_PROBE

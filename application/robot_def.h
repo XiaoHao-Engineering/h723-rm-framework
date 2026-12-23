@@ -48,12 +48,24 @@
 // #define VISION_USE_UART // 使用串口发送视觉数据
 
 /* ====================== 达妙板示例 app 配置 ====================== */
-#define DEMO_DM_MOTOR_ENABLE 0  // 1: 注册一台达妙电机(CAN1, ID=1), 需要实际接好电机
-#define DEMO_DJI_MOTOR_ENABLE 0 // 1: 注册一台 DJI 电机(CAN2, ID=1, M3508), 需要实际接好电调
-#define DEMO_VOFA_ENABLE 1      // 1: 通过 VOFA+ 上位机查看姿态/电压曲线
-#define DEMO_BUZZER_ENABLE 1    // 1: 按键触发蜂鸣器
-#define DEMO_LED_ENABLE 1       // 1: 板载 WS2812 呼吸/心跳灯
-#define DEMO_REMOTE_ENABLE 1    // 1: 注册 DR16/DT7 接收机(接板载 SBUS 口 / UART5), 需要实际接收机
+#define DEMO_SMC_GM6020_ENABLE  0 // 1: 单台 GM6020 + 正弦 SMC 跟踪 demo(开环电流)
+#define DEMO_DM4310_1TO4_ENABLE 1 // 1: 达妙 4310 V1.1 V2 一拖四固件双环调参 demo(CAN3, ID=1, USART1 双向)
+#define DEMO_ARM_ENABLE         0 // 1: 4 轴机械臂 + DR16 遥控 demo(3×MG996R + 1×MG90S), 见 demo/arm_demo.c
+#define DEMO_DM_MOTOR_ENABLE    0 // 1: 注册一台达妙电机(MIT 固件, CAN1, ID=1)
+#define DEMO_DJI_MOTOR_ENABLE   0 // 1: 注册一台 DJI 电机(CAN2, ID=1, M3508), 需要实际接好电调
+#define DEMO_VOFA_ENABLE        0 // 1: 通过 VOFA+ 上位机查看 IMU 曲线(启用 DM4310 demo 时由其独占 USART1)
+#define DEMO_BUZZER_ENABLE      0 // 1: 按键触发蜂鸣器(启用 DM4310 demo 时按键留作急停)
+#define DEMO_LED_ENABLE         1 // 1: 板载 WS2812 呼吸/心跳灯
+#define DEMO_REMOTE_ENABLE      0 // 1: 单独打印 DR16 日志(DM4310 demo 内部已集成可选遥控接管)
+
+/* 机械臂 / SMC / DM4310 电机 demo 都不需要姿态: 跳过 12s IMU 静置标定与 1kHz 解算,
+ * 免得开机等 12 秒、也免得舵机/电机转动干扰标定。
+ * 注意: 只在 DEMO 固件里生效(RM 示例必须保留 INS, 否则云台没有姿态反馈)。 */
+#if (!USE_RM_EXAMPLE && (DEMO_ARM_ENABLE || DEMO_SMC_GM6020_ENABLE || DEMO_DM4310_1TO4_ENABLE))
+#define DEMO_SKIP_INS 1
+#else
+#define DEMO_SKIP_INS 0
+#endif
 
 /* ====================== 机器人重要参数(RM 示例 app) ====================== */
 /* 注意根据不同机器人进行修改,浮点数需要以.0或f结尾,无符号以u结尾 */
@@ -65,7 +77,7 @@
 #define PITCH_MIN_ANGLE 0           // 云台竖直方向最小角度
 // 发射参数
 #define ONE_BULLET_DELTA_ANGLE 36    // 发射一发弹丸拨盘转动的距离
-#define REDUCTION_RATIO_LOADER 49.0f // 拨盘电机的减速比
+#define REDUCTION_RATIO_LOADER (3591.0f / 187.0f) // 拨盘电机减速比(M3508 P19)
 #define NUM_PER_CIRCLE 10            // 拨盘一圈的装载量
 // 底盘参数,单位为mm(毫米)
 #define WHEEL_BASE 350              // 纵向轴距
@@ -166,13 +178,15 @@ typedef struct
     int chassis_speed_buff;
 } Chassis_Ctrl_Cmd_s;
 
-// cmd发布的云台控制数据,由gimbal订阅
+// cmd发布的云台控制数据,由gimbal订阅（重装: CAN2 龙门架 X / 抬升 Y + CAN3 DM4310 夹爪）
 typedef struct
 {
-    float yaw;
-    float pitch;
+    float x_pos_deg;    // X 轴龙门架目标输出轴角度(相对上电零点, deg)
+    float y_pos_deg;    // Y 轴 2006 目标输出轴角度(相对上电零点, deg)
+    float claw_pos_deg; // CAN3 DM4310 夹爪目标角度(相对上电零点, deg)
     float chassis_rotate_wz;
     gimbal_mode_e gimbal_mode;
+    uint8_t manual_fault_reset; // 1=遥控在线且右拨杆明确进入急停下档，允许人工清故障
 } Gimbal_Ctrl_Cmd_s;
 
 // cmd发布的发射控制数据,由shoot订阅
@@ -185,7 +199,9 @@ typedef struct
     Bullet_Speed_e bullet_speed; // 弹速枚举
     uint8_t rest_heat;
     float shoot_rate; // 连续发射的射频,unit per s,发/秒
-    float burst_dir; // 连发方向: +1=顺时针(正转) -1=逆时针 0=手动中位
+    float burst_dir;  // 连发方向: +1=顺时针(正转) -1=逆时针 0=手动中位
+    uint8_t manual_fault_reset; // 1=遥控在线且右拨杆明确进入急停下档，允许人工清故障
+    uint8_t single_shot_seq;    // 由 RobotCMDTask 在统一快照中递增的单发事件序号
 } Shoot_Ctrl_Cmd_s;
 
 /* ----------------gimbal/shoot/chassis发布的反馈数据----------------*/
@@ -199,10 +215,14 @@ typedef struct
 typedef struct
 {
     attitude_t gimbal_imu_data;
-    float yaw_relative_deg; // 云台相对底盘正方向的夹角(0~360)
-    float pitch_abs_deg;    // 炮管绝对仰角(IMU)
-    float bigp_deg;         // 大P 电机编码器角度
-    float smallp_deg;       // 小P 电机编码器角度
+    float yaw_relative_deg; // 预留: 当前重装无独立 Yaw 轴, 恒为 0
+    float x_pos_deg;        // X 轴龙门架实测输出轴角度(deg)
+    float y_pos_deg;        // Y 轴 2006 实测输出轴角度(deg)
+    float claw_pos_deg;     // CAN3 DM4310 夹爪实测角度(deg)
+    uint8_t x_online;
+    uint8_t y_online;
+    uint8_t claw_online;
+    uint8_t claw_fault;
 } Gimbal_Upload_Data_s;
 
 typedef struct

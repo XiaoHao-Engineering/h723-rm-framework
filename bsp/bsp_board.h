@@ -94,14 +94,18 @@
 /**
  * @brief 日志的串口输出通道
  *
- * RTT 日志需要 J-Link 才能看; 如果手头只有 ST-Link / DAPLink,
- * 可以把 USART1(PA9=TX, PA10=RX, 115200-8N1)接一个 USB-TTL 到电脑,
- * 日志会同时从这里输出(纯文本, 无颜色).
+ * 当前 GM6020 SMC demo 的分配：
+ *   - USART1 (COM33 / DAPLink UART, 115200)：VOFA+ JustFloat 波形，6 通道；
+ *   - USART10 (PE3/PE2, 921600)：纯文本日志（默认不接，需要看日志时再接 USB-TTL）。
  *
- * 不需要串口日志时, 注释掉下面这一行即可.
+ * 这样 COM33 上只有二进制帧，不会被 "[smc] ..." 文本打断 VOFA 解析。
+ * 若要恢复“USART1 日志 + USART10 VOFA”，把下面两行换回：
+ *   #define BSP_LOG_UART BOARD_USART1
+ *   #define BSP_LOG_UART_BAUDRATE 115200
+ * 并把 smc_demo.c 的 VOFA 输出改回 BOARD_USART10。
  */
-#define BSP_LOG_UART BOARD_USART1
-#define BSP_LOG_UART_BAUDRATE 115200
+#define BSP_LOG_UART BOARD_USART10
+#define BSP_LOG_UART_BAUDRATE 921600
 
 /* ============================== USB ================================= */
 /**

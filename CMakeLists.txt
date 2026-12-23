@@ -155,6 +155,9 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     # Add user defined libraries
 )
 
+# 启用 newlib-nano 浮点 printf（供 TUNEBENCH 2.9.6 @TB 协议与 11 通道 CSV 使用）
+target_link_options(${CMAKE_PROJECT_NAME} PRIVATE -u _printf_float)
+
 # ------------------------------------------------------------------------------
 # 生成 hex/bin 文件, 方便用 OpenOCD/JLink 烧录
 # 注意: 这里用 $<TARGET_FILE_NAME:...>(相对文件名) 而不是绝对路径,

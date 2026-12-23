@@ -42,7 +42,7 @@ static void StartUITASK(void *argument);
 static const osThreadAttr_t ins_task_attr = {
     .name = "instask", .priority = osPriorityAboveNormal, .stack_size = 4096};
 static const osThreadAttr_t motor_task_attr = {
-    .name = "motortask", .priority = osPriorityNormal, .stack_size = 2048};
+    .name = "motortask", .priority = osPriorityHigh, .stack_size = 2048};
 static const osThreadAttr_t daemon_task_attr = {
     .name = "daemontask", .priority = osPriorityNormal, .stack_size = 1024};
 static const osThreadAttr_t robot_task_attr = {
@@ -98,6 +98,12 @@ __attribute__((noreturn)) static void StartINSTASK(void *argument)
     LOGINFO("[freeRTOS] INS Task disabled (APP_POWER_BENCH=1)");
     for (;;)
         osDelay(1000);
+#elif DEMO_SKIP_INS
+    /* SMC 电机测试 / 机械臂舵机 demo 同样不需要姿态: 跳过 12s IMU 标定和 1kHz 解算 */
+    (void)argument;
+    LOGINFO("[freeRTOS] INS Task disabled (DEMO_SKIP_INS=1)");
+    for (;;)
+        osDelay(1000);
 #else
     static float ins_start;
     static float ins_dt;
@@ -130,14 +136,16 @@ __attribute__((noreturn)) static void StartMOTORTASK(void *argument)
     (void)argument;
     LOGINFO("[freeRTOS] MOTOR Task Start");
 
+    uint32_t next_tick = osKernelGetTickCount();
     for (;;)
     {
+        next_tick += 1u;
         motor_start = DWT_GetTimeline_ms();
         MotorControlTask();
         motor_dt = DWT_GetTimeline_ms() - motor_start;
         if (motor_dt > 1)
             TaskDelayLog("MOTOR", motor_dt);
-        osDelay(1); // 1kHz
+        osDelayUntil(next_tick); // 严格 1kHz 低抖动节拍
     }
 }
 

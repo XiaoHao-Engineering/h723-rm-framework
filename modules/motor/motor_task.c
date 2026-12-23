@@ -3,6 +3,7 @@
 #include "HT04.h"
 #include "dji_motor.h"
 #include "dm_motor.h"
+#include "dm_motor_1to4.h"
 #include "step_motor.h"
 #include "servo_motor.h"
 
@@ -15,6 +16,9 @@ void MotorControlTask()
 
     /* 达妙电机(MIT 模式), 未注册时为空循环 */
     DMMotorControl();
+
+    /* 达妙电机(一拖四固件模式), 未注册时为空循环 */
+    DM1to4Control();
 
     /* 如果有对应的电机则取消注释,可以加入条件编译或者register对应的idx判断是否注册了电机 */
     LKMotorControl();

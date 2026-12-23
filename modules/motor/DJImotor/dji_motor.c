@@ -18,72 +18,90 @@ static uint8_t idx = 0; // register idx,是该文件的全局电机索引,在注
 static DJIMotorInstance *dji_motor_instance[DJI_MOTOR_CNT] = {NULL}; // 会在control任务中遍历该指针数组进行pid计算
 
 /**
- * @brief DJI 电机以"一帧控制4个电机"的方式发送, 因此用 3 条总线 * 3 个分组 = 9 个
+ * @brief DJI 电机以"一帧控制4个电机"的方式发送, 因此用 3 条总线 * 4 个分组 = 12 个
  *        can_instance 专门负责发送, 这些实例只在本地使用, 不注册到 bsp_can.
  *
- *        C610(m2006)/C620(m3508): 0x1FF, 0x200
- *        GM6020:                  0x1FE, 0x2FE（电流模式；DJI_GM6020_CURRENT_FRAME=0 时为 0x1FF/0x2FF）
+ *        C610(m2006)/C620(m3508): 0x200(ID 1~4), 0x1FF(ID 5~8)
+ *        GM6020:                  0x1FE(ID 1~4), 0x2FE(ID 5~7)（电流模式）
+ *                                 0x1FF(ID 1~4), 0x2FF(ID 5~7)（电压模式）
  *        反馈(rx_id): GM6020: 0x204+id ; C610/C620: 0x200+id
  *
- *        下标: bus0: [0]GM6020_1 [1]0x200 [2]GM6020_2
- *              bus1: [3]GM6020_1 [4]0x200 [5]GM6020_2
- *              bus2: [6]GM6020_1 [7]0x200 [8]GM6020_2
+ *        每条总线固定 4 个槽位（避免 0x1FE 与 0x1FF 共槽冲突）：
+ *          bus_base + 0: 0x200 (M3508/M2006 ID 1~4)
+ *          bus_base + 1: 0x1FF (M3508/M2006 ID 5~8; 电压模式 GM6020 ID 1~4)
+ *          bus_base + 2: 0x1FE (电流模式 GM6020 ID 1~4)
+ *          bus_base + 3: DJI_GM6020_FRAME_ID_2 (0x2FE/0x2FF, GM6020 ID 5~7)
  */
-static CANInstance sender_assignment[DEVICE_CAN_CNT * 3] = {
-    [0] = {.can_handle = BOARD_CAN1, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_1, .IdType = FDCAN_STANDARD_ID,
-                                                .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
-                                                .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
-                                                .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
-           .tx_len = 8, .tx_id = DJI_GM6020_FRAME_ID_1},
-    [1] = {.can_handle = BOARD_CAN1, .txconf = {.Identifier = 0x200, .IdType = FDCAN_STANDARD_ID,
+static CANInstance sender_assignment[DEVICE_CAN_CNT * 4] = {
+    [0] = {.can_handle = BOARD_CAN1, .txconf = {.Identifier = 0x200, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
            .tx_len = 8, .tx_id = 0x200},
-    [2] = {.can_handle = BOARD_CAN1, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_2, .IdType = FDCAN_STANDARD_ID,
+    [1] = {.can_handle = BOARD_CAN1, .txconf = {.Identifier = 0x1FF, .IdType = FDCAN_STANDARD_ID,
+                                                .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
+                                                .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
+                                                .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
+           .tx_len = 8, .tx_id = 0x1FF},
+    [2] = {.can_handle = BOARD_CAN1, .txconf = {.Identifier = 0x1FE, .IdType = FDCAN_STANDARD_ID,
+                                                .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
+                                                .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
+                                                .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
+           .tx_len = 8, .tx_id = 0x1FE},
+    [3] = {.can_handle = BOARD_CAN1, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_2, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
            .tx_len = 8, .tx_id = DJI_GM6020_FRAME_ID_2},
-    [3] = {.can_handle = BOARD_CAN2, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_1, .IdType = FDCAN_STANDARD_ID,
-                                                .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
-                                                .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
-                                                .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
-           .tx_len = 8, .tx_id = DJI_GM6020_FRAME_ID_1},
     [4] = {.can_handle = BOARD_CAN2, .txconf = {.Identifier = 0x200, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
            .tx_len = 8, .tx_id = 0x200},
-    [5] = {.can_handle = BOARD_CAN2, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_2, .IdType = FDCAN_STANDARD_ID,
+    [5] = {.can_handle = BOARD_CAN2, .txconf = {.Identifier = 0x1FF, .IdType = FDCAN_STANDARD_ID,
+                                                .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
+                                                .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
+                                                .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
+           .tx_len = 8, .tx_id = 0x1FF},
+    [6] = {.can_handle = BOARD_CAN2, .txconf = {.Identifier = 0x1FE, .IdType = FDCAN_STANDARD_ID,
+                                                .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
+                                                .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
+                                                .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
+           .tx_len = 8, .tx_id = 0x1FE},
+    [7] = {.can_handle = BOARD_CAN2, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_2, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
            .tx_len = 8, .tx_id = DJI_GM6020_FRAME_ID_2},
-    [6] = {.can_handle = BOARD_CAN3, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_1, .IdType = FDCAN_STANDARD_ID,
-                                                .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
-                                                .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
-                                                .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
-           .tx_len = 8, .tx_id = DJI_GM6020_FRAME_ID_1},
-    [7] = {.can_handle = BOARD_CAN3, .txconf = {.Identifier = 0x200, .IdType = FDCAN_STANDARD_ID,
+    [8] = {.can_handle = BOARD_CAN3, .txconf = {.Identifier = 0x200, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
            .tx_len = 8, .tx_id = 0x200},
-    [8] = {.can_handle = BOARD_CAN3, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_2, .IdType = FDCAN_STANDARD_ID,
+    [9] = {.can_handle = BOARD_CAN3, .txconf = {.Identifier = 0x1FF, .IdType = FDCAN_STANDARD_ID,
                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
-           .tx_len = 8, .tx_id = DJI_GM6020_FRAME_ID_2},
+           .tx_len = 8, .tx_id = 0x1FF},
+    [10] = {.can_handle = BOARD_CAN3, .txconf = {.Identifier = 0x1FE, .IdType = FDCAN_STANDARD_ID,
+                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
+                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
+                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
+            .tx_len = 8, .tx_id = 0x1FE},
+    [11] = {.can_handle = BOARD_CAN3, .txconf = {.Identifier = DJI_GM6020_FRAME_ID_2, .IdType = FDCAN_STANDARD_ID,
+                                                 .TxFrameType = FDCAN_DATA_FRAME, .DataLength = 8,
+                                                 .ErrorStateIndicator = FDCAN_ESI_ACTIVE, .BitRateSwitch = FDCAN_BRS_OFF,
+                                                 .FDFormat = FDCAN_CLASSIC_CAN, .TxEventFifoControl = FDCAN_NO_TX_EVENTS},
+            .tx_len = 8, .tx_id = DJI_GM6020_FRAME_ID_2},
 };
 
 /**
- * @brief 6个用于确认是否有电机注册到sender_assignment中的标志位,防止发送空帧
+ * @brief 12个用于确认是否有电机注册到sender_assignment中的标志位,防止发送空帧
  */
-static uint8_t sender_enable_flag[DEVICE_CAN_CNT * 3] = {0};
+static uint8_t sender_enable_flag[DEVICE_CAN_CNT * 4] = {0};
 
 /**
- * @brief 由 FDCAN 句柄得到总线序号(0/1/2)
+ * @brief 由 FDCAN 句柄得到总线序号(0/1/2), 未知句柄返回 0xFF
  */
 static uint8_t DJIMotorBusIndex(FDCAN_HandleTypeDef *handle)
 {
@@ -93,7 +111,21 @@ static uint8_t DJIMotorBusIndex(FDCAN_HandleTypeDef *handle)
         return 1;
     if (handle == BOARD_CAN3)
         return 2;
-    return 0;
+    return 0xFF;
+}
+
+static float DJIMotorMaxOutput(Motor_Type_e type)
+{
+    switch (type)
+    {
+    case GM6020:
+        return 30000.0f;
+    case M2006:
+        return 10000.0f; /* C610 标准指令范围 ±10000 */
+    case M3508:
+    default:
+        return 16384.0f; /* C620 标准指令范围 ±16384 */
+    }
 }
 
 /**
@@ -105,35 +137,54 @@ static void MotorSenderGrouping(DJIMotorInstance *motor, CAN_Init_Config_s *conf
     uint8_t motor_id = config->tx_id - 1; // 下标从零开始,先减一方便赋值
     uint8_t motor_send_num;
     uint8_t motor_grouping;
-    uint8_t bus_base = DJIMotorBusIndex(config->can_handle) * 3; // 每条总线有 3 个发送分组
+    uint8_t bus_idx = DJIMotorBusIndex(config->can_handle);
+    if (bus_idx >= DEVICE_CAN_CNT)
+    {
+        LOGERROR("[dji_motor] invalid CAN handle.");
+        while (1)
+            ;
+    }
+    uint8_t bus_base = bus_idx * 4; // 每条总线有 4 个发送分组
 
     switch (motor->motor_type)
     {
     case M2006:
     case M3508:
+        if (config->tx_id < 1 || config->tx_id > 8)
+        {
+            LOGERROR("[dji_motor] invalid M3508/M2006 id [%d] (expect 1~8).", (int)config->tx_id);
+            while (1)
+                ;
+        }
         if (motor_id < 4) // 根据ID分组
         {
             motor_send_num = motor_id;
-            motor_grouping = bus_base + 1; // 0x200
+            motor_grouping = bus_base + 0; // 0x200
         }
         else
         {
             motor_send_num = motor_id - 4;
-            motor_grouping = bus_base + 0; // 0x1FF
+            motor_grouping = bus_base + 1; // 0x1FF
         }
         config->rx_id = 0x200 + motor_id + 1; // 把ID+1,进行分组设置
         break;
 
     case GM6020:
+        if (config->tx_id < 1 || config->tx_id > 7)
+        {
+            LOGERROR("[dji_motor] invalid GM6020 id [%d] (expect 1~7).", (int)config->tx_id);
+            while (1)
+                ;
+        }
         if (motor_id < 4)
         {
             motor_send_num = motor_id;
-            motor_grouping = bus_base + 0; // 0x1FF
+            motor_grouping = DJI_GM6020_CURRENT_FRAME ? (bus_base + 2) : (bus_base + 1); // 0x1FE / 0x1FF
         }
         else
         {
             motor_send_num = motor_id - 4;
-            motor_grouping = bus_base + 2; // 0x2FF
+            motor_grouping = bus_base + 3; // 0x2FE / 0x2FF
         }
         config->rx_id = 0x204 + motor_id + 1; // 把ID+1,进行分组设置
         break;
@@ -151,7 +202,7 @@ static void MotorSenderGrouping(DJIMotorInstance *motor, CAN_Init_Config_s *conf
         {
             LOGERROR("[dji_motor] ID crash. Check in debug mode, add dji_motor_instance to watch to get more information.");
             while (1)
-                LOGERROR("[dji_motor] id [%d], can bus [%d]", (int)config->rx_id, (int)(bus_base / 3 + 1));
+                LOGERROR("[dji_motor] id [%d], can bus [%d]", (int)config->rx_id, (int)(bus_base / 4 + 1));
         }
     }
 
@@ -222,6 +273,11 @@ static void DJIMotorLostCallback(void *motor_ptr)
 // 电机初始化,返回一个电机实例
 DJIMotorInstance *DJIMotorInit(Motor_Init_Config_s *config)
 {
+    if (idx >= DJI_MOTOR_CNT)
+    {
+        LOGERROR("[dji_motor] motor instance table full (%d).", (int)DJI_MOTOR_CNT);
+        return NULL;
+    }
     DJIMotorInstance *instance = (DJIMotorInstance *)malloc(sizeof(DJIMotorInstance));
     memset(instance, 0, sizeof(DJIMotorInstance));
 
@@ -254,7 +310,8 @@ DJIMotorInstance *DJIMotorInit(Motor_Init_Config_s *config)
     };
     instance->daemon = DaemonRegister(&daemon_config);
 
-    DJIMotorEnable(instance);
+    /* 默认保持停机，由应用层在配置与安全条件就绪后显式使能 */
+    instance->stop_flag = MOTOR_STOP;
     dji_motor_instance[idx++] = instance;
     return instance;
 }
@@ -272,17 +329,36 @@ void DJIMotorChangeFeed(DJIMotorInstance *motor, Closeloop_Type_e loop, Feedback
 
 void DJIMotorStop(DJIMotorInstance *motor)
 {
+    if (motor == NULL)
+        return;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     motor->stop_flag = MOTOR_STOP;
-    motor->runaway_latch = 0; /* 显式停止 = 人工复位失控锁存 */
+    __set_PRIMASK(primask);
+}
+
+void DJIMotorClearFault(DJIMotorInstance *motor)
+{
+    if (motor == NULL)
+        return;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    motor->runaway_latch = 0;
     motor->runaway_ms = 0.0f;
     motor->runaway_start_spd = 0.0f;
+    motor->stop_flag = MOTOR_STOP;
+    __set_PRIMASK(primask);
 }
 
 void DJIMotorEnable(DJIMotorInstance *motor)
 {
-    if (motor->runaway_latch != 0)
-        return; /* 失控锁存期间禁止使能, 必须先 DJIMotorStop */
-    motor->stop_flag = MOTOR_ENALBED;
+    if (motor == NULL)
+        return;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if (motor->runaway_latch == 0)
+        motor->stop_flag = MOTOR_ENALBED;
+    __set_PRIMASK(primask);
 }
 
 /* 修改电机的实际闭环对象 */
@@ -322,7 +398,7 @@ static void DJI_RunawayGuard(DJIMotorInstance *motor, float ref, float speed)
                         ? motor->motor_controller.current_PID.MaxOut
                         : motor->motor_controller.speed_PID.MaxOut;
     if (out_lim <= 0.0f)
-        out_lim = (motor->motor_type == GM6020) ? 30000.0f : 16384.0f;
+        out_lim = DJIMotorMaxOutput(motor->motor_type);
     const float ref_abs = (ref >= 0.0f) ? ref : -ref;
     const float spd_abs = (speed >= 0.0f) ? speed : -speed;
     uint8_t bad = 0;
@@ -395,8 +471,8 @@ void DJIMotorControl()
          * 原因: 丢反馈后 speed 环误差恒为设定值, PID 会饱和成满电流;
          *       而 C620 收不到指令时会【保持最后一次电流】, 电机会一直转, 关遥控也没用。
          * 这里强制清零积分并把 current_cmd 置 0, 下一段会把 0 显式发到总线上。 */
-        /* 停止时也要清积分，禁止空转期间 PID 积累到恢复使能。 */
-        if (motor->stop_flag == MOTOR_STOP ||
+        /* 停止、失控锁存或丢反馈时清积分并显式输出 0，避免 C620/C610 保持最后电流 */
+        if (motor->stop_flag == MOTOR_STOP || motor->runaway_latch != 0 ||
             (motor->daemon != NULL && !DaemonIsOnline(motor->daemon)))
         {
             motor_controller->angle_PID.Iout = 0.0f;
@@ -493,8 +569,8 @@ void DJIMotorControl()
         }
 #endif
 
-        /* GM6020 电流帧范围 ±30000（±3A）；M3508/M2006 ±16384 */
-        const float out_limit = (motor->motor_type == GM6020) ? 30000.0f : 16384.0f;
+        /* GM6020 电流帧 ±30000（±3A）；M3508 ±16384；M2006 ±10000 */
+        const float out_limit = DJIMotorMaxOutput(motor->motor_type);
         if (cmd > out_limit)
             cmd = out_limit;
         if (cmd < -out_limit)
@@ -504,7 +580,7 @@ void DJIMotorControl()
         group = motor->sender_group;
         num = motor->message_num;
 
-        if (motor->stop_flag == MOTOR_STOP)
+        if (motor->stop_flag == MOTOR_STOP || motor->runaway_latch != 0)
         {
             /* 停止时该电机对应的两个字节清零, 不影响同组其他电机 */
             sender_assignment[group].tx_buff[2 * num] = 0;
@@ -518,7 +594,7 @@ void DJIMotorControl()
     }
 
     // 遍历flag,检查是否要发送这一帧报文
-    for (size_t i = 0; i < DEVICE_CAN_CNT * 3; ++i)
+    for (size_t i = 0; i < DEVICE_CAN_CNT * 4; ++i)
     {
         if (sender_enable_flag[i])
         {

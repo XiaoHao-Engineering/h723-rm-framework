@@ -83,9 +83,9 @@
 |---|---|
 | 主控 | **STM32H723VGT6**，Cortex-M7 @275 MHz（VOS0） |
 | 开发板 | **达妙 DM-MC-Board02**（板载 BMI088、WS2812、蜂鸣器、5V 可控输出、三路 CAN） |
-| CAN1 | PD0/PD1（底盘 M3508） |
-| CAN2 | PB5/PB6（云台达妙电机） |
-| CAN3 | PD12/PD13（发射：DM4310 拨盘 + 2×M3508 摩擦轮） |
+| CAN1 | PD0/PD1（底盘 4 × M3508 麦轮，ID 1~4，0x200 一拖四，5 帧/ms） |
+| CAN2 | PB5/PB6（云台 X 轴 M3508 ID=1 + Y 轴 M2006 ID=2，0x200 组；发射 2 × M3508 摩擦轮 ID=5/6 + 拨弹盘 M3508 ID=7，0x1FF 组；共 7 帧/ms） |
+| CAN3 | PD12/PD13（云台 X 轴夹爪 DM4310 V1.1 V2，ID=1，0x3FE 一拖四；2 × DM8009P 预留未注册） |
 | 遥控 | UART5 / PD2，DBUS 100k 8E1（板载反相） |
 | 遥测 | USART1 / PA9 (115200) → VOFA+ JustFloat，8 通道 |
 
@@ -199,15 +199,12 @@ if (|ref|>500 && |speed|>1000 && ref·speed < 0)          -> FORCE STOP
 
 | 宏 | 作用 |
 |---|---|
-| `RM_CAN_SHOOT` | 发射总线（默认 CAN3） |
-| `LOADER_CAN_ID` / `LOADER_RX_ID` | 拨盘 DM4310 的 CAN ID / Master ID |
-| `FRICTION_L_ID` / `FRICTION_R_ID` | 左右摩擦轮 C620 ID |
-| `FRICTION_BULLET_SPEED_MPS` | 目标初速（默认 20 m/s，规则 15~25） |
-| `FRICTION_WHEEL_RADIUS_M` / `FRICTION_SLIP` | 轮半径与打滑系数（决定反解转速） |
-| `FRICTION_RAMP_MS` / `FRICTION_BRAKE_MS` | 起转斜坡 / 刹车时长 |
-| `RM_FRICTION_WHEEL_ENABLE` | 是否已接摩擦轮（未接则不发使能） |
-| `MINI_PITCH_KP` / `MINI_PITCH_KD` | 小 Pitch 的 MIT 内部环刚度/阻尼 |
-| `GRAV_FF_*` | 俯仰重力前馈（质量×力臂×cosθ） |
+| `RM_CAN_CHASSIS` / `GIMBAL` / `SHOOT` / `CLAW` | 总线分配（CAN1 底盘 / CAN2 云台+发射 / CAN3 夹爪 DM4310） |
+| `GIMBAL_X_CAN_ID` / `GIMBAL_Y_CAN_ID` | CAN2 0x200 组：X 轴龙门架 M3508 ID=1 / Y 轴抬升 M2006 ID=2 |
+| `FRICTION_L_ID` / `FRICTION_R_ID` / `LOADER_CAN_ID` | CAN2 0x1FF 组：摩擦轮 M3508 ID=5/6、拨弹盘 M3508 ID=7 |
+| `GIMBAL_*_PID_TUNED` / `FRICTION_PID_TUNED` / `LOADER_PID_TUNED` | 未辨识电机安全门控（默认 0，强制停机零电流） |
+| `CLAW_DM4310_ENABLE` / `CLAW_DM4310_CAN_ID` | CAN3 DM4310 夹爪（ID=1，保留已辨识验收双环 SI 参数） |
+| `RM_DM8009P_ENABLE` | CAN3 预留 8009P 占位（当前 0，不注册、不占帧） |
 
 ---
 

@@ -229,6 +229,38 @@ static void RCLostCallback(void *id)
     }
 }
 
+/**
+ * @brief 把遥控串口的 RX DMA 从 circular 改成 normal 模式
+ *
+ * @note 这是"遥控器在线但摇杆永远是 0"的根因:
+ *       CubeMX 默认把 UART5_RX 的 DMA 配成 circular。配合 HAL_UARTEx_ReceiveToIdle_DMA
+ *       时, HAL 在 circular 模式下**不会**在 IDLE 后结束本次传输, 回调里的 Size 只是
+ *       "环形缓冲当前写到的位置", 不是一帧的长度, 于是帧边界一直漂移 ——
+ *       实测同一路数据回调长度在 4/12/13/21 字节之间乱跳, `dbus_frame_valid()` 只能
+ *       偶尔从错误位置凑出一帧"看起来合法"的数据(通道恰好都在 100~1900), 所以
+ *       rc=1 但四个摇杆几乎恒为 0, 偶尔又会跳到极端值。
+ *       改成 normal 模式后, 每次 IDLE 都会正常结束传输, 回调里的 Size 就是本帧长度,
+ *       bsp_usart 里"回调中重新 StartReceive"的写法才成立。
+ */
+static void RemoteForceNormalDma(UART_HandleTypeDef *huart)
+{
+    DMA_HandleTypeDef *hdma;
+
+    if (huart == NULL || huart->hdmarx == NULL)
+        return;
+
+    hdma = huart->hdmarx;
+    if (hdma->Init.Mode == DMA_NORMAL)
+        return;
+
+    __HAL_DMA_DISABLE(hdma); /* 改模式前必须先停流 */
+    hdma->Init.Mode = DMA_NORMAL;
+    if (HAL_DMA_Init(hdma) != HAL_OK)
+        LOGERROR("[rc] switch rx dma to normal mode failed");
+    else
+        LOGINFO("[rc] rx dma switched to NORMAL mode (frame aligned)");
+}
+
 RC_ctrl_t *RemoteControlInit(UART_HandleTypeDef *rc_usart_handle)
 {
     USART_Init_Config_s conf;
@@ -241,6 +273,9 @@ RC_ctrl_t *RemoteControlInit(UART_HandleTypeDef *rc_usart_handle)
     rc_usart_handle->AdvancedInit.RxPinLevelInvert = UART_ADVFEATURE_RXINV_ENABLE;
     (void)HAL_UART_Init(rc_usart_handle);
 #endif
+
+    /* ★ 必须在启动接收之前把 DMA 改成 normal, 否则帧永远对不齐(见函数注释) */
+    RemoteForceNormalDma(rc_usart_handle);
 
     rc_usart_instance = USARTRegister(&conf);
 

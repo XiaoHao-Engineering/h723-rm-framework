@@ -30,8 +30,8 @@
  * 手册指示灯：橙灯常亮 = “电流控制模式下接收到电压指令”，即电机是电流模式，
  * 但代码发的是 0x1FF 电压帧。出现橙灯常亮时保持本宏为 1。
  *
- * 注意：0x1FE 与 0x1FF 共用 group 0。若同一总线上还有 M3508/M2006 的 ID 5~8
- * （它们也用 group 0 / 0x1FF），不能同时开这个选项，需要分总线或改分组。
+ * 注意：发送组已将 0x1FE/0x1FF 拆分为独立槽位（每条总线 4 组），
+ *       同一总线上 GM6020 (ID 1~4) 与 M3508/M2006 (ID 5~8) 可共存不冲突。
  */
 #define DJI_GM6020_CURRENT_FRAME 1
 
@@ -147,9 +147,13 @@ void DJIMotorControl();
 void DJIMotorStop(DJIMotorInstance *motor);
 
 /**
+ * @brief 人工清除失控故障锁存（仅在确认安全的显式急停复位时调用）
+ */
+void DJIMotorClearFault(DJIMotorInstance *motor);
+
+/**
  * @brief 启动电机,此时电机会响应设定值
- *        初始化时不需要此函数,因为stop_flag的默认值为0
- *
+ *        初始化时默认为 MOTOR_STOP, 须由应用层显式使能
  */
 void DJIMotorEnable(DJIMotorInstance *motor);
 
