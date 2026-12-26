@@ -25,6 +25,9 @@
 #if DEMO_DM4310_1TO4_ENABLE
 #include "dm4310_demo.h"
 #endif
+#if DEMO_M2006_TB_ENABLE
+#include "m2006_demo.h"
+#endif
 #if DEMO_ARM_ENABLE
 #include "arm_demo.h"
 #endif
@@ -122,8 +125,13 @@ void BoardDemoInit(void)
 #endif
 
 #if DEMO_DM4310_1TO4_ENABLE
-    /* 达妙 4310 V1.1 V2 一拖四双环调参 demo: CAN1/ID1 + USART1 双向调参 */
+    /* 达妙 4310 V1.1 V2 一拖四双环调参 demo: CAN3/ID1 + USART1 双向调参 */
     DM4310DemoInit();
+#endif
+
+#if DEMO_M2006_TB_ENABLE
+    /* DJI M2006 (C610, 36:1) 1 kHz 辨识与双环慢速位控 demo: CAN1/ID3 + USART1 双向 */
+    M2006DemoInit();
 #endif
 
 #if DEMO_DM_MOTOR_ENABLE
@@ -312,6 +320,8 @@ void BoardDemoTask(void)
     SMCDemoTask();
 #elif DEMO_DM4310_1TO4_ENABLE
     DM4310DemoTask();
+#elif DEMO_M2006_TB_ENABLE
+    M2006DemoTask();
 #elif (DEMO_VOFA_ENABLE && !DEMO_ARM_ENABLE)
     {
         float send[6] = {

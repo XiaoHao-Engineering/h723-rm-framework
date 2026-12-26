@@ -230,9 +230,22 @@ if (|ref|>500 && |speed|>1000 && ref·speed < 0)          -> FORCE STOP
 
 ## 已验证 / 待验证
 
-**已验证**：三路 FDCAN 通信；DM4310 使能/速度/MIT；DBUS 遥控解析（含 H/L、帧对齐）；摩擦轮速度环（斜坡/刹车/看门狗）；拨盘单发角度闭环；VOFA 8 通道；0 warning 构建；IRQ/ioc 审计脚本通过。
+**已验证**：三路 FDCAN 通信；DM4310 使能/速度/MIT；**DJI M2006 (C610, 36:1, CAN1 ID=3) 1 kHz 系统辨识与双环位控（2026-12-26）**；DBUS 遥控解析（含 H/L、帧对齐）；摩擦轮速度环（斜坡/刹车/看门狗）；拨盘单发角度闭环；VOFA 8 通道；0 warning 构建；IRQ/ioc 审计脚本通过。
 
-**待验证**：6000 rpm 长时间稳态与初速标定（需要测速仪）；小 Pitch 的 MIT 参数手感整定；裁判系统链路。
+**待验证**：6000 rpm 长时间稳态与初速标定（需要测速仪）；小 Pitch 的 MIT 参数手感整定；整车装丝杆/载重后的带载重辨识；裁判系统链路。
+
+---
+
+## 更新日志
+
+### 2026-12-26 — DJI M2006 (ID3, 36:1) 1 kHz 系统辨识与双环位控 Demo 验收定稿
+- **新增 Demo 模块**：`application/demo/m2006_demo.h` / `application/demo/m2006_demo.c`（由 `DEMO_M2006_TB_ENABLE` 开关控制，与 `DEMO_DM4310_1TO4_ENABLE` 互斥，默认 `MODE=0` 上电停机撤力），同时支持双向 `@TB`（TUNEBENCH 1 kHz `PROBE/IDENT/CLOSED/POS_IDENT/POS_CLOSED`）与 `@DM` 实时在线调参 + 50 Hz 8 通道 FireWater 示波。
+- **板端安全天花板解耦**：`modules/tunebench/tb_config.h` 按启用 Demo 独立设置安全上限，M2006 标度 `TB_KT_DRIVE_TO_A = 10.0f`，硬限幅 `U ≤ 0.25 / 220 rpm / 3.0 A / 3600° / 4.0/s`。
+- **实机定稿参数（基于 TUNEBENCH 3.3 五轮零越界 81.21% 分层模型与实机验收）**：
+  - 速度内环 PI（SI `rad/s → A`）：`Kp = 0.220`、`Ki = 1.100`、`Kd = 0.000`（35 Hz 速度低通 + `Kaw = 8.0` 抗饱和）；
+  - 位置外环 P + 解析速度前馈（SI `rad → rad/s`）：`Kp = 6.000`、`Kvf = 0.95`、`vLim = 7.00 rad/s`；
+  - 纯开环平滑库仑摩擦前馈：`0.150 A · soft · tanh(v_ref / 0.060)`（硬上限 `0.250 A`，静止严格归零防极限环自激，支持 `@DM FRIC <A>` 调节），位置正弦（`±45° @ 0.15 Hz`）实测误差压至 **`-0.21°`**、换向平顶 `<1°`；
+  - 遥控控位提速：`RC_MAX_VEL = 6.00 rad/s`（≈1 圈/秒）、平滑加减速 `12.0 rad/s²`、电流斜率 `12.0 A/s`、软行程 `±6 圈`，硬限流 `3.0 A` / 超速 `120 rpm` / 超差 `120°` 与遥控右拨杆急停互锁保持不可绕过。
 
 ---
 

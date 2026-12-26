@@ -49,19 +49,24 @@
 
 /* ====================== 达妙板示例 app 配置 ====================== */
 #define DEMO_SMC_GM6020_ENABLE  0 // 1: 单台 GM6020 + 正弦 SMC 跟踪 demo(开环电流)
-#define DEMO_DM4310_1TO4_ENABLE 1 // 1: 达妙 4310 V1.1 V2 一拖四固件双环调参 demo(CAN3, ID=1, USART1 双向)
+#define DEMO_DM4310_1TO4_ENABLE 0 // 1: 达妙 4310 V1.1 V2 一拖四固件双环调参 demo(CAN3, ID=1, USART1 双向)
+#define DEMO_M2006_TB_ENABLE    1 // 1: DJI M2006 (C610, 36:1, CAN1 ID=3) 1 kHz 辨识与双环慢速位控 demo(USART1 双向)
 #define DEMO_ARM_ENABLE         0 // 1: 4 轴机械臂 + DR16 遥控 demo(3×MG996R + 1×MG90S), 见 demo/arm_demo.c
 #define DEMO_DM_MOTOR_ENABLE    0 // 1: 注册一台达妙电机(MIT 固件, CAN1, ID=1)
 #define DEMO_DJI_MOTOR_ENABLE   0 // 1: 注册一台 DJI 电机(CAN2, ID=1, M3508), 需要实际接好电调
-#define DEMO_VOFA_ENABLE        0 // 1: 通过 VOFA+ 上位机查看 IMU 曲线(启用 DM4310 demo 时由其独占 USART1)
-#define DEMO_BUZZER_ENABLE      0 // 1: 按键触发蜂鸣器(启用 DM4310 demo 时按键留作急停)
+#define DEMO_VOFA_ENABLE        0 // 1: 通过 VOFA+ 上位机查看 IMU 曲线(启用电机双向 demo 时由其独占 USART1)
+#define DEMO_BUZZER_ENABLE      0 // 1: 按键触发蜂鸣器(启用电机双向 demo 时按键留作急停/确认)
 #define DEMO_LED_ENABLE         1 // 1: 板载 WS2812 呼吸/心跳灯
-#define DEMO_REMOTE_ENABLE      0 // 1: 单独打印 DR16 日志(DM4310 demo 内部已集成可选遥控接管)
+#define DEMO_REMOTE_ENABLE      0 // 1: 单独打印 DR16 日志(电机双向 demo 内部已集成可选遥控急停/接管)
 
-/* 机械臂 / SMC / DM4310 电机 demo 都不需要姿态: 跳过 12s IMU 静置标定与 1kHz 解算,
+#if (DEMO_DM4310_1TO4_ENABLE && DEMO_M2006_TB_ENABLE)
+#error "DEMO_DM4310_1TO4_ENABLE and DEMO_M2006_TB_ENABLE both own USART1 and tb_bench; enable only one."
+#endif
+
+/* 机械臂 / SMC / 电机辨识 demo 都不需要姿态: 跳过 12s IMU 静置标定与 1kHz 解算,
  * 免得开机等 12 秒、也免得舵机/电机转动干扰标定。
  * 注意: 只在 DEMO 固件里生效(RM 示例必须保留 INS, 否则云台没有姿态反馈)。 */
-#if (!USE_RM_EXAMPLE && (DEMO_ARM_ENABLE || DEMO_SMC_GM6020_ENABLE || DEMO_DM4310_1TO4_ENABLE))
+#if (!USE_RM_EXAMPLE && (DEMO_ARM_ENABLE || DEMO_SMC_GM6020_ENABLE || DEMO_DM4310_1TO4_ENABLE || DEMO_M2006_TB_ENABLE))
 #define DEMO_SKIP_INS 1
 #else
 #define DEMO_SKIP_INS 0

@@ -89,7 +89,10 @@
 #define GIMBAL_X_SPEED_MAXOUT   (6000.0f) /* C620 counts */
 #define GIMBAL_X_SPEED_I_LIMIT  (2000.0f)
 
-/* Y 轴 M2006 位置闭环（单位: 转子度 -> 转子度/秒 -> C610 counts，待辨识） */
+/* Y 轴 M2006 位置闭环（单位: 转子度 -> 转子度/秒 -> C610 counts，装丝杆带载后需重辨识）
+ * 参考（2026-12-26 空载刚性台架 SI 实机定稿，见 application/demo/m2006_demo.h）：
+ *   输出轴 SI: velKp=0.220, velKi=1.100, posKp=6.000, Kvf=0.95, 纯开环平滑摩擦前馈=0.150A
+ *   装车带载重辨识并确认限位与重力偏置前，保持 GIMBAL_Y_PID_TUNED=0 强制停机零电流 */
 #define GIMBAL_Y_ANGLE_KP       (0.0f)
 #define GIMBAL_Y_ANGLE_KI       (0.0f)
 #define GIMBAL_Y_ANGLE_KD       (0.0f)
